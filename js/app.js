@@ -1,0 +1,647 @@
+// Stencil Maker: photo -> color layers -> cuttable stencil sheets (SVG) for Cricut.
+'use strict';
+(() => {
+  const $ = id => document.getElementById(id);
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const IN = 25.4;
+  // Usable cut area of Cricut Maker / Explore mats (a bit smaller than the mat itself).
+  const MATS = {
+    '12x12': { w: 11.5 * IN, h: 11.5 * IN, name: '12 × 12 in mat' },
+    '12x24': { w: 11.5 * IN, h: 23.5 * IN, name: '12 × 24 in mat' },
+  };
+  const SHEET = [154, 162, 174], OPEN = [255, 255, 255], ISLAND = [255, 45, 85], BRIDGE = [240, 160, 32];
+
+  const S = {
+    img: null, imgId: 0, crop: null,
+    view: { type: 'photo' },
+    palette: [], // in paint order: { id, rgb, hex, origRgb, skip, actions: [] }
+  };
+  let G = null, prep = null, quant = null, clean = null, layers = [];
+  const keys = {};
+
+  // ---------- helpers ----------
+  const hex = rgb => '#' + rgb.map(v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join('');
+  const rgbOf = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const toMM = (v, u) => (u === 'in' ? v * IN : v * 10);
+  const fmtLen = (mm, u) => (u === 'in' ? (mm / IN).toFixed(2) + ' in' : (mm / 10).toFixed(1) + ' cm');
+  const setStatus = t => { $('status').textContent = t; };
+
+  function ctl() {
+    return {
+      brightness: +$('brightness').value, contrast: +$('contrast').value,
+      saturation: +$('saturation').value, smoothing: +$('smoothing').value,
+      width: Math.max(0.5, +$('width').value || 1), units: $('units').value,
+      mat: $('mat').value, margin: Math.max(0.1, +$('margin').value || 1),
+      nColors: +$('nColors').value, layerMode: $('layerMode').value,
+      canvasColor: $('canvasColor').value,
+      minDetail: +$('minDetail').value, bridgeWidth: +$('bridgeWidth').value,
+      bridgeMode: $('bridgeMode').value, extraBridges: $('extraBridges').checked,
+      smoothCurves: +$('smoothCurves').value,
+    };
+  }
+
+  // ---------- geometry & sheets ----------
+  function geometry(c) {
+    const cr = S.crop || { x: 0, y: 0, w: S.img.naturalWidth, h: S.img.naturalHeight };
+    const wMM = Math.max(20, toMM(c.width, c.units)), hMM = wMM * cr.h / cr.w;
+    const ppm = clamp(1600 / Math.max(wMM, hMM), 1.5, 8); // working pixels per mm
+    const W = Math.max(16, Math.round(wMM * ppm)), H = Math.max(16, Math.round(hMM * ppm));
+    const marginMM = Math.max(5, toMM(c.margin, c.units));
+    const mat = MATS[c.mat];
+    let best = null;
+    for (const [mw, mh] of [[mat.w, mat.h], [mat.h, mat.w]]) {
+      const aw = mw - 2 * marginMM, ah = mh - 2 * marginMM;
+      if (aw < 10 || ah < 10) continue;
+      const cols = Math.ceil(wMM / aw - 1e-9), rows = Math.ceil(hMM / ah - 1e-9);
+      if (!best || cols * rows < best.cols * best.rows) best = { cols, rows };
+    }
+    const badMargin = !best;
+    if (!best) best = { cols: 1, rows: 1 };
+    const tiles = [];
+    for (let r = 0; r < best.rows; r++) {
+      for (let k = 0; k < best.cols; k++) {
+        tiles.push({
+          r, c: k,
+          x0: Math.round(k * W / best.cols), x1: Math.round((k + 1) * W / best.cols),
+          y0: Math.round(r * H / best.rows), y1: Math.round((r + 1) * H / best.rows),
+        });
+      }
+    }
+    return { wMM, hMM, ppm, W, H, marginMM, mp: Math.round(marginMM * ppm), cols: best.cols, rows: best.rows, tiles, badMargin, mat };
+  }
+
+  // ---------- photo -> working image ----------
+  function prepare(c) {
+    const cv = document.createElement('canvas');
+    cv.width = G.W; cv.height = G.H;
+    const x = cv.getContext('2d', { willReadFrequently: true });
+    x.fillStyle = '#ffffff'; x.fillRect(0, 0, G.W, G.H);
+    x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+    const cr = S.crop || { x: 0, y: 0, w: S.img.naturalWidth, h: S.img.naturalHeight };
+    x.drawImage(S.img, cr.x, cr.y, cr.w, cr.h, 0, 0, G.W, G.H);
+    const d = x.getImageData(0, 0, G.W, G.H).data;
+    const C = c.contrast * 1.28, cf = (259 * (C + 255)) / (255 * (259 - C)), B = c.brightness * 1.28, sat = c.saturation / 100;
+    for (let i = 0; i < d.length; i += 4) {
+      let r = d[i], g = d[i + 1], b = d[i + 2];
+      const gray = 0.299 * r + 0.587 * g + 0.114 * b;
+      r = gray + (r - gray) * sat; g = gray + (g - gray) * sat; b = gray + (b - gray) * sat;
+      d[i] = cf * (r - 128) + 128 + B; d[i + 1] = cf * (g - 128) + 128 + B; d[i + 2] = cf * (b - 128) + 128 + B;
+    }
+    const rad = Math.round(c.smoothing * 0.3 * G.ppm);
+    if (rad > 0) boxBlur(d, G.W, G.H, rad);
+    return d;
+  }
+
+  function boxBlur(d, W, H, r) {
+    const n = W * H, a = new Float32Array(n * 3), b = new Float32Array(n * 3), w = 2 * r + 1;
+    for (let i = 0; i < n; i++) { a[i * 3] = d[i * 4]; a[i * 3 + 1] = d[i * 4 + 1]; a[i * 3 + 2] = d[i * 4 + 2]; }
+    const pass = (src, dst, len, count, step, lineStep) => {
+      for (let l = 0; l < count; l++) {
+        const base = l * lineStep;
+        for (let ch = 0; ch < 3; ch++) {
+          const at = k => src[(base + clamp(k, 0, len - 1) * step) * 3 + ch];
+          let sum = 0;
+          for (let k = -r; k <= r; k++) sum += at(k);
+          for (let k = 0; k < len; k++) {
+            dst[(base + k * step) * 3 + ch] = sum / w;
+            sum += at(k + r + 1) - at(k - r);
+          }
+        }
+      }
+    };
+    for (let p = 0; p < 2; p++) { pass(a, b, W, H, 1, W); pass(b, a, H, W, W, 1); }
+    for (let i = 0; i < n; i++) { d[i * 4] = a[i * 3]; d[i * 4 + 1] = a[i * 3 + 1]; d[i * 4 + 2] = a[i * 3 + 2]; }
+  }
+
+  // New color groups after re-matching: keep the user's color choices, skips and fixes
+  // for groups that are (nearly) the same color as before.
+  function updatePalette(q) {
+    const old = S.palette.slice(), used = new Set();
+    const fresh = q.colors.map((rgb, id) => ({ id, rgb: rgb.slice(), hex: hex(rgb), origRgb: rgb, L: q.lightness[id], skip: false, actions: [] }));
+    let allMatched = old.length === fresh.length;
+    for (const p of fresh) {
+      let best = null, bd = 45;
+      for (const o of old) {
+        if (used.has(o)) continue;
+        const d = Math.hypot(o.origRgb[0] - p.origRgb[0], o.origRgb[1] - p.origRgb[1], o.origRgb[2] - p.origRgb[2]);
+        if (d < bd) { bd = d; best = o; }
+      }
+      if (best) {
+        used.add(best);
+        if (best.hex !== hex(best.origRgb)) { p.hex = best.hex; p.rgb = best.rgb; }
+        p.skip = best.skip; p.actions = best.actions; p.prevOrder = old.indexOf(best);
+      } else allMatched = false;
+    }
+    if (allMatched) fresh.sort((a, b) => a.prevOrder - b.prevOrder);
+    else fresh.sort((a, b) => b.L - a.L); // lightest first
+    if (S.view.type === 'layer') {
+      const o = old.find(p => p.id === S.view.id);
+      const n = o && fresh.find(p => p.actions === o.actions);
+      S.view = n ? { type: 'layer', id: n.id } : { type: 'preview' };
+    }
+    S.palette = fresh;
+  }
+
+  function cleanLabels(L0, minPx, K) {
+    const r = minPx >= 5 ? 2 : 1;
+    const L = Stencil.modeFilter(L0, G.W, G.H, r, K);
+    const minArea = Math.max(4, Math.round(minPx * minPx * 1.5));
+    Stencil.mergeSmall(L, G.W, G.H, minArea, K);
+    Stencil.mergeSmall(L, G.W, G.H, minArea, K);
+    return L;
+  }
+
+  // ---------- layers ----------
+  function buildLayers(c) {
+    const { W, H } = G, N = W * H, K = S.palette.length;
+    const order = S.palette.filter(p => !p.skip);
+    const rank = new Int16Array(K).fill(-1);
+    order.forEach((p, i) => { rank[p.id] = i; });
+    const minPx = c.minDetail * G.ppm, bridgePx = Math.max(1.5, c.bridgeWidth * G.ppm);
+    return order.map((p, k) => {
+      let m = new Uint8Array(N);
+      for (let i = 0; i < N; i++) {
+        const rk = rank[clean[i]];
+        m[i] = c.layerMode === 'stacked' ? (rk >= k ? 1 : 0) : (rk === k ? 1 : 0);
+      }
+      m = Stencil.open(m, W, H, minPx / 2);
+      m = Stencil.close(m, W, H, minPx / 2);
+      for (const a of p.actions) {
+        if (a.type === 'bridge') Stencil.thickLine(m, W, H, a.x1 * W, a.y1 * H, a.x2 * W, a.y2 * H, bridgePx / 2, 0, null);
+      }
+      let cover = null;
+      if (c.layerMode === 'stacked' && k < order.length - 1) {
+        cover = new Uint8Array(N);
+        for (let i = 0; i < N; i++) cover[i] = rank[clean[i]] > k ? 1 : 0;
+      }
+      const ly = { p, index: k, open: new Uint8Array(N), islands: new Uint8Array(N), bridges: new Uint8Array(N), sheets: [], loose: 0, bridgeCount: 0 };
+      for (const t of G.tiles) {
+        const sh = buildSheet(m, t, p, c, bridgePx, minPx, cover);
+        ly.sheets.push(sh);
+        ly.loose += sh.loose; ly.bridgeCount += sh.bridgeCount;
+        const tw = t.x1 - t.x0, th = t.y1 - t.y0;
+        for (let y = 0; y < th; y++) {
+          for (let x = 0; x < tw; x++) {
+            const si = (y + G.mp) * sh.SW + x + G.mp, gi = (t.y0 + y) * W + t.x0 + x;
+            ly.open[gi] = sh.s[si]; ly.islands[gi] = sh.islandMask[si]; ly.bridges[gi] = sh.bridgeMask[si];
+          }
+        }
+      }
+      return ly;
+    });
+  }
+
+  function buildSheet(m, t, p, c, bridgePx, minPx, cover) {
+    const mp = G.mp, tw = t.x1 - t.x0, th = t.y1 - t.y0, SW = tw + 2 * mp, SH = th + 2 * mp;
+    const s = new Uint8Array(SW * SH);
+    for (let y = 0; y < th; y++) s.set(m.subarray((t.y0 + y) * G.W + t.x0, (t.y0 + y) * G.W + t.x1), (y + mp) * SW + mp);
+    addRegMarks(s, SW, SH, t, minPx);
+    let cov = null;
+    if (cover) {
+      cov = new Uint8Array(SW * SH);
+      for (let y = 0; y < th; y++) cov.set(cover.subarray((t.y0 + y) * G.W + t.x0, (t.y0 + y) * G.W + t.x1), (y + mp) * SW + mp);
+    }
+
+    const info = Stencil.findPieces(s, SW, SH);
+    const drop = new Set();
+    for (const a of p.actions) {
+      if (a.type !== 'drop') continue;
+      const gx = Math.floor(a.x * G.W), gy = Math.floor(a.y * G.H);
+      if (gx < t.x0 || gx >= t.x1 || gy < t.y0 || gy >= t.y1) continue;
+      const cid = info.comp[(gy - t.y0 + mp) * SW + gx - t.x0 + mp];
+      if (cid >= 0 && cid !== info.main) drop.add(cid);
+    }
+    const minArea = minPx * minPx;
+    Stencil.dropPieces(s, info, id => drop.has(id) || info.areas[id] < minArea);
+
+    const islandMask = new Uint8Array(SW * SH), bridgeMask = new Uint8Array(SW * SH);
+    const ids = new Set();
+    for (let i = 0; i < s.length; i++) {
+      const cid = info.comp[i];
+      if (cid >= 0 && cid !== info.main) { islandMask[i] = 1; ids.add(cid); }
+    }
+    let bridgeCount = 0;
+    if (c.bridgeMode === 'auto') bridgeCount = Stencil.autoBridge(s, SW, SH, info, bridgePx / 2, c.extraBridges, 25 * G.ppm, bridgeMask, cov);
+    return { s, SW, SH, t, islandMask, bridgeMask, loose: c.bridgeMode === 'auto' ? 0 : ids.size, bridgeCount };
+  }
+
+  // "+" shaped registration holes in the border, outside each corner of the picture.
+  // Same spot on every layer: spray or pencil through them on layer 1, line the others up.
+  // On split (multi-sheet) stencils, corners whose mark would land on the picture are skipped.
+  function addRegMarks(s, SW, SH, t, minPx) {
+    const mp = G.mp, tw = t.x1 - t.x0, th = t.y1 - t.y0;
+    const arm = Math.min(mp * 0.3, 6 * G.ppm), hw = Math.max(0.6 * G.ppm, minPx / 2, 1);
+    const corners = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([sx, sy]) => {
+      const cx = sx < 0 ? mp / 2 : mp + tw + mp / 2, cy = sy < 0 ? mp / 2 : mp + th + mp / 2;
+      const gx = t.x0 - mp + cx, gy = t.y0 - mp + cy;
+      return { cx, cy, safe: gx < 0 || gx > G.W || gy < 0 || gy > G.H };
+    });
+    const use = corners.some(k => k.safe) ? corners.filter(k => k.safe) : corners;
+    for (const { cx, cy } of use) {
+      for (let y = Math.floor(cy - arm); y <= Math.ceil(cy + arm); y++) {
+        for (let x = Math.floor(cx - arm); x <= Math.ceil(cx + arm); x++) {
+          if (x < 0 || y < 0 || x >= SW || y >= SH) continue;
+          const dx = Math.abs(x + 0.5 - cx), dy = Math.abs(y + 0.5 - cy);
+          if ((dx <= arm && dy <= hw) || (dx <= hw && dy <= arm)) s[y * SW + x] = 1;
+        }
+      }
+    }
+  }
+
+  // ---------- run ----------
+  let timer = null;
+  function schedule(delay = 200) {
+    if (!S.img) return;
+    clearTimeout(timer);
+    setStatus('Working…');
+    timer = setTimeout(run, delay);
+  }
+  function run() {
+    if (!S.img) return;
+    const t0 = performance.now();
+    try {
+      const c = ctl();
+      G = geometry(c);
+      const kPrep = JSON.stringify([S.imgId, S.crop, G.W, G.H, c.brightness, c.contrast, c.saturation, c.smoothing]);
+      if (kPrep !== keys.prep) { prep = prepare(c); keys.prep = kPrep; keys.quant = null; }
+      const kQuant = kPrep + '|' + c.nColors;
+      if (kQuant !== keys.quant) { quant = Quant.run(prep, G.W, G.H, c.nColors); updatePalette(quant); keys.quant = kQuant; keys.clean = null; }
+      const kClean = kQuant + '|' + c.minDetail;
+      if (kClean !== keys.clean) { clean = cleanLabels(quant.labels, c.minDetail * G.ppm, S.palette.length); keys.clean = kClean; }
+      layers = buildLayers(c);
+      $('exportZip').disabled = layers.length === 0;
+      render();
+      const loose = layers.reduce((n, l) => n + l.loose, 0);
+      const sheets = G.tiles.length;
+      let msg = `${layers.length} stencil${layers.length === 1 ? '' : 's'}`;
+      if (sheets > 1) msg += ` × ${sheets} sheets each`;
+      if (loose) msg += ` · ${loose} loose piece${loose === 1 ? '' : 's'} to fix (red)`;
+      msg += ` · ${Math.round(performance.now() - t0)} ms`;
+      setStatus(msg);
+    } catch (e) {
+      console.error(e);
+      setStatus('Something went wrong: ' + e.message);
+    }
+  }
+
+  // ---------- drawing ----------
+  const canvas = $('canvas'), ctx = canvas.getContext('2d');
+  let base = null; // ImageData of the current view, for redrawing under drag lines
+
+  function render() {
+    updateSideInfo();
+    renderLayerList();
+    renderTabs();
+    if (!S.img) return;
+    $('drop').hidden = true; canvas.hidden = false;
+    const v = S.view;
+    if (v.type === 'layer' && !layers.find(l => l.p.id === v.id)) S.view = { type: 'preview' };
+    if (S.view.type === 'photo') drawPhoto();
+    else if (S.view.type === 'preview') drawPreview();
+    else drawLayer(layers.find(l => l.p.id === S.view.id));
+    fitCanvas();
+    updateViewBar();
+  }
+
+  function fitCanvas() {
+    const st = $('stage'), pad = 24;
+    const sc = Math.min((st.clientWidth - pad) / canvas.width, (st.clientHeight - pad) / canvas.height, 4);
+    canvas.style.width = Math.max(50, canvas.width * sc) + 'px';
+    canvas.style.height = Math.max(50, canvas.height * sc) + 'px';
+  }
+
+  function setSize(w, h) { if (canvas.width !== w) canvas.width = w; if (canvas.height !== h) canvas.height = h; }
+
+  function drawPhoto(dragRect) {
+    const iw = S.img.naturalWidth, ih = S.img.naturalHeight, sc = Math.min(1, 1600 / Math.max(iw, ih));
+    S.photoScale = sc;
+    setSize(Math.round(iw * sc), Math.round(ih * sc));
+    ctx.drawImage(S.img, 0, 0, canvas.width, canvas.height);
+    const r = dragRect || (S.crop && { x: S.crop.x * sc, y: S.crop.y * sc, w: S.crop.w * sc, h: S.crop.h * sc });
+    if (r) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(0,0,0,.55)';
+      ctx.beginPath(); ctx.rect(0, 0, canvas.width, canvas.height); ctx.rect(r.x, r.y, r.w, r.h); ctx.fill('evenodd');
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(1, canvas.width / 600); ctx.setLineDash([8, 6]);
+      ctx.strokeRect(r.x, r.y, r.w, r.h);
+      ctx.restore();
+    }
+  }
+
+  function drawPreview() {
+    const { W, H } = G;
+    setSize(W, H);
+    const img = ctx.createImageData(W, H), d = img.data, cc = rgbOf(ctl().canvasColor);
+    for (let i = 0; i < W * H; i++) { d[i * 4] = cc[0]; d[i * 4 + 1] = cc[1]; d[i * 4 + 2] = cc[2]; d[i * 4 + 3] = 255; }
+    for (const ly of layers) {
+      const [r, g, b] = ly.p.rgb, o = ly.open;
+      for (let i = 0; i < W * H; i++) if (o[i]) { d[i * 4] = r; d[i * 4 + 1] = g; d[i * 4 + 2] = b; }
+    }
+    ctx.putImageData(img, 0, 0);
+    base = img;
+    drawTileLines();
+  }
+
+  function drawLayer(ly, line) {
+    const { W, H } = G;
+    setSize(W, H);
+    if (!line) {
+      const img = ctx.createImageData(W, H), d = img.data;
+      for (let i = 0; i < W * H; i++) {
+        const c = ly.bridges[i] ? BRIDGE : ly.open[i] ? OPEN : ly.islands[i] && ly.loose ? ISLAND : SHEET;
+        d[i * 4] = c[0]; d[i * 4 + 1] = c[1]; d[i * 4 + 2] = c[2]; d[i * 4 + 3] = 255;
+      }
+      base = img;
+    }
+    ctx.putImageData(base, 0, 0);
+    drawTileLines();
+    if (line) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(240,160,32,.95)';
+      ctx.lineWidth = Math.max(2, ctl().bridgeWidth * G.ppm);
+      ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(line.x0, line.y0); ctx.lineTo(line.x1, line.y1); ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function drawTileLines() {
+    if (G.tiles.length < 2) return;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(46,107,230,.9)'; ctx.lineWidth = Math.max(1.5, G.W / 500); ctx.setLineDash([10, 7]);
+    ctx.beginPath();
+    for (const t of G.tiles) {
+      if (t.x0 > 0) { ctx.moveTo(t.x0, t.y0); ctx.lineTo(t.x0, t.y1); }
+      if (t.y0 > 0) { ctx.moveTo(t.x0, t.y0); ctx.lineTo(t.x1, t.y0); }
+    }
+    ctx.stroke(); ctx.restore();
+  }
+
+  // ---------- side panel ----------
+  function updateSideInfo() {
+    for (const el of document.querySelectorAll('#panel input[type=range]')) {
+      const o = el.parentElement.querySelector('output');
+      if (!o) continue;
+      const v = +el.value;
+      o.textContent = ['minDetail', 'bridgeWidth'].includes(el.id) ? v.toFixed(1) + ' mm'
+        : el.id === 'saturation' ? v + '%' : String(v);
+    }
+    const c = ctl();
+    document.querySelector('#margin + .unit').textContent = c.units;
+    $('modeHint').textContent = c.layerMode === 'stacked'
+      ? 'Each stencil also opens the areas of the darker colors that come after it, so layers overlap and small misalignments don\'t leave gaps. Best for spray paint.'
+      : 'Each stencil only opens its own color. Fewer overspray layers, but you must line them up exactly.';
+    if (!G) { $('heightOut').textContent = '–'; $('tileInfo').textContent = ''; return; }
+    $('heightOut').textContent = fmtLen(G.hMM, c.units);
+    const sw = G.wMM / G.cols + 2 * G.marginMM, shh = G.hMM / G.rows + 2 * G.marginMM;
+    let t = `Each stencil sheet: ${fmtLen(sw, c.units)} × ${fmtLen(shh, c.units)} (picture + border). `;
+    if (G.badMargin) t += 'The border is too wide for this mat. Make it smaller.';
+    else if (G.tiles.length === 1) t += `Fits one ${G.mat.name}.`;
+    else t += `Too big for one ${G.mat.name}: each layer is split into ${G.cols} × ${G.rows} = ${G.tiles.length} sheets (blue dashed lines).`;
+    $('tileInfo').textContent = t;
+  }
+
+  function renderLayerList() {
+    const ol = $('layerList');
+    ol.innerHTML = '';
+    let n = 0;
+    S.palette.forEach((p, i) => {
+      const ly = layers.find(l => l.p.id === p.id);
+      const li = document.createElement('li');
+      if (p.skip) li.classList.add('skipped');
+      if (S.view.type === 'layer' && S.view.id === p.id) li.classList.add('active');
+      const num = p.skip ? '–' : String(++n);
+      let badge = '';
+      if (ly && ly.loose) badge = `<span class="badge" title="Loose pieces that would fall out">${ly.loose} loose</span>`;
+      else if (ly && ly.bridgeCount) badge = `<span class="badge ok" title="Bridges added automatically">${ly.bridgeCount} bridges</span>`;
+      li.innerHTML = `<span class="num">${num}</span>
+        <input type="color" value="${p.hex}" title="Your paint color">
+        <span class="name">${p.skip ? 'bare canvas' : p.hex}</span>${badge}
+        <label class="skip" title="Don't paint this color, leave the canvas bare"><input type="checkbox" ${p.skip ? 'checked' : ''}>skip</label>
+        <button class="mv" title="Paint earlier">▲</button><button class="mv" title="Paint later">▼</button>`;
+      const [color, skip] = li.querySelectorAll('input');
+      const [up, down] = li.querySelectorAll('.mv');
+      color.addEventListener('click', e => e.stopPropagation());
+      color.addEventListener('input', () => { p.hex = color.value; p.rgb = rgbOf(p.hex); renderTabs(); if (S.view.type === 'preview') drawPreview(); li.querySelector('.name').textContent = p.hex; });
+      skip.parentElement.addEventListener('click', e => e.stopPropagation());
+      skip.addEventListener('change', () => { p.skip = skip.checked; schedule(0); });
+      const move = d => e => {
+        e.stopPropagation();
+        const j = i + d;
+        if (j < 0 || j >= S.palette.length) return;
+        [S.palette[i], S.palette[j]] = [S.palette[j], S.palette[i]];
+        schedule(0);
+      };
+      up.addEventListener('click', move(-1));
+      down.addEventListener('click', move(1));
+      li.addEventListener('click', () => { if (!p.skip) { S.view = { type: 'layer', id: p.id }; render(); } });
+      ol.appendChild(li);
+    });
+  }
+
+  function renderTabs() {
+    const nav = $('tabs');
+    nav.innerHTML = '';
+    if (!S.img) return;
+    const add = (label, view, color) => {
+      const b = document.createElement('button');
+      if (color) { const sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = color; b.appendChild(sw); }
+      b.appendChild(document.createTextNode(label));
+      const v = S.view;
+      if (v.type === view.type && (v.type !== 'layer' || v.id === view.id)) b.classList.add('active');
+      b.addEventListener('click', () => { S.view = view; render(); });
+      nav.appendChild(b);
+    };
+    add('Photo', { type: 'photo' });
+    add('Painted preview', { type: 'preview' });
+    layers.forEach((ly, k) => add(`Stencil ${k + 1}`, { type: 'layer', id: ly.p.id }, ly.p.hex));
+  }
+
+  function updateViewBar() {
+    const v = S.view, isLayer = v.type === 'layer';
+    $('undo').hidden = $('clearEdits').hidden = $('downloadLayer').hidden = !isLayer;
+    let h = '';
+    if (v.type === 'photo') h = 'Drag a box to crop. Tip: cut out a busy background first, or mark its color as skip.';
+    else if (v.type === 'preview') h = 'What the painted canvas will look like, including bridge gaps. Click a color to open its stencil.';
+    else {
+      const ly = layers.find(l => l.p.id === v.id);
+      h = 'Gray = stencil sheet, white = cut out (paint goes through)';
+      h += ly.loose ? ', red = loose pieces. Drag across a gap to add a bridge, or click a red piece to let it fall out (paint over it).'
+        : ', orange = bridges. Drag across a gap to add your own bridge, or click a bridged piece to let it fall out instead.';
+      $('undo').disabled = !ly.p.actions.length;
+      $('clearEdits').disabled = !ly.p.actions.length;
+    }
+    $('viewHint').textContent = h;
+  }
+
+  // ---------- mouse ----------
+  let drag = null;
+  const toCanvas = e => {
+    const r = canvas.getBoundingClientRect();
+    return { x: (e.clientX - r.left) / r.width * canvas.width, y: (e.clientY - r.top) / r.height * canvas.height };
+  };
+  canvas.addEventListener('pointerdown', e => {
+    if (!S.img) return;
+    const p = toCanvas(e);
+    drag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, cx: e.clientX, cy: e.clientY };
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const p = toCanvas(e);
+    drag.x1 = clamp(p.x, 0, canvas.width); drag.y1 = clamp(p.y, 0, canvas.height);
+    if (S.view.type === 'photo') {
+      drawPhoto({ x: Math.min(drag.x0, drag.x1), y: Math.min(drag.y0, drag.y1), w: Math.abs(drag.x1 - drag.x0), h: Math.abs(drag.y1 - drag.y0) });
+    } else if (S.view.type === 'layer') {
+      drawLayer(layers.find(l => l.p.id === S.view.id), drag);
+    }
+  });
+  canvas.addEventListener('pointerup', e => {
+    if (!drag) return;
+    const d = drag; drag = null;
+    const moved = Math.hypot(e.clientX - d.cx, e.clientY - d.cy) > 5;
+    const v = S.view;
+    if (v.type === 'photo') {
+      if (!moved) { drawPhoto(); return; }
+      const sc = S.photoScale;
+      const x = Math.min(d.x0, d.x1) / sc, y = Math.min(d.y0, d.y1) / sc, w = Math.abs(d.x1 - d.x0) / sc, h = Math.abs(d.y1 - d.y0) / sc;
+      if (w < 20 || h < 20) { drawPhoto(); return; }
+      S.crop = { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
+      drawPhoto();
+      schedule(0);
+    } else if (v.type === 'preview') {
+      if (moved) return;
+      const i = Math.floor(d.y0) * G.W + Math.floor(d.x0);
+      for (let k = layers.length - 1; k >= 0; k--) {
+        if (layers[k].open[i]) { S.view = { type: 'layer', id: layers[k].p.id }; render(); return; }
+      }
+    } else if (v.type === 'layer') {
+      const ly = layers.find(l => l.p.id === v.id);
+      if (moved) {
+        ly.p.actions.push({ type: 'bridge', x1: d.x0 / G.W, y1: d.y0 / G.H, x2: d.x1 / G.W, y2: d.y1 / G.H });
+        schedule(0);
+      } else {
+        const i = Math.floor(d.y0) * G.W + Math.floor(d.x0);
+        if (ly.islands[i] && !ly.open[i]) {
+          ly.p.actions.push({ type: 'drop', x: (Math.floor(d.x0) + 0.5) / G.W, y: (Math.floor(d.y0) + 0.5) / G.H });
+          schedule(0);
+        } else drawLayer(ly);
+      }
+    }
+  });
+
+  // ---------- export ----------
+  function sheetSVG(sh, ly, c) {
+    const k = 1 / G.ppm, w = sh.SW * k, h = sh.SH * k, n = Trace.num;
+    const d = `M0 0H${n(w)}V${n(h)}H0Z` + Trace.maskToPath(sh.s, sh.SW, sh.SH, c.smoothCurves, k);
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${n(w)}mm" height="${n(h)}mm" viewBox="0 0 ${n(w)} ${n(h)}">
+<title>Stencil ${ly.index + 1} of ${layers.length} (${ly.p.hex})${G.tiles.length > 1 ? ` sheet row ${sh.t.r + 1} col ${sh.t.c + 1}` : ''}</title>
+<path fill="${ly.p.hex}" fill-rule="evenodd" stroke="#000000" stroke-width="0.2" d="${d}"/>
+</svg>
+`;
+  }
+  const fileName = (ly, sh) => `stencil${ly.index + 1}-of-${layers.length}_${ly.p.hex.slice(1)}` +
+    (G.tiles.length > 1 ? `_row${sh.t.r + 1}-col${sh.t.c + 1}` : '') + '.svg';
+
+  function download(blob, name) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }
+
+  function guideText(c) {
+    const sw = G.wMM / G.cols + 2 * G.marginMM, sh = G.hMM / G.rows + 2 * G.marginMM;
+    const lines = [
+      'STENCIL MAKER: PAINT GUIDE', '',
+      `Picture size: ${fmtLen(G.wMM, 'in')} x ${fmtLen(G.hMM, 'in')} (${fmtLen(G.wMM, 'cm')} x ${fmtLen(G.hMM, 'cm')})`,
+      `Stencil sheet size: ${fmtLen(sw, 'in')} x ${fmtLen(sh, 'in')}, on a ${G.mat.name}`,
+      G.tiles.length > 1 ? `Each layer is split into ${G.cols} x ${G.rows} sheets (files end in _row#-col#).` : null,
+      `Style: ${c.layerMode === 'stacked' ? 'stacked (each layer overlaps the next)' : 'separate (no overlap)'}`,
+      `Canvas color (not painted): ${c.canvasColor}`,
+      ...S.palette.filter(p => p.skip).map(p => `Left as bare canvas: ${p.hex}`),
+      '', 'PAINT ORDER (let each coat dry before the next):',
+      ...layers.map((ly, k) => `  ${k + 1}. ${ly.p.hex}   ${ly.sheets.map(s => fileName(ly, s)).join(', ')}`),
+      '', 'CRICUT DESIGN SPACE',
+      '  Upload each SVG (Upload > Upload Image). Check the size matches the sheet size above before cutting.',
+      '  The outer rectangle is the sheet edge; everything inside is cut out.',
+      '', 'TIPS',
+      '  - The + marks in the corners are registration marks. On stencil 1, lightly spray or pencil through them.',
+      '    Line up each later stencil\'s + marks over those before spraying.',
+      '  - Light, even coats from about 8-12 in away. Repositionable spray adhesive on the back stops paint creeping under.',
+      '  - Bridges leave thin unpainted lines. Touch them up with a brush, or shift the stencil slightly and spray again.',
+    ];
+    return lines.filter(l => l !== null).join('\n') + '\n';
+  }
+
+  async function exportZip() {
+    setStatus('Making cut files…');
+    await new Promise(r => setTimeout(r, 30));
+    const c = ctl(), enc = new TextEncoder(), files = [];
+    for (const ly of layers) for (const sh of ly.sheets) files.push({ name: fileName(ly, sh), data: enc.encode(sheetSVG(sh, ly, c)) });
+    files.push({ name: 'paint-guide.txt', data: enc.encode(guideText(c)) });
+    const prevView = S.view;
+    S.view = { type: 'preview' }; drawPreview();
+    const png = await new Promise(r => canvas.toBlob(r, 'image/png'));
+    S.view = prevView; render();
+    files.push({ name: 'preview.png', data: new Uint8Array(await png.arrayBuffer()) });
+    download(Zip.make(files), 'stencils.zip');
+    setStatus(`Exported ${files.length - 2} cut files.`);
+  }
+
+  $('exportZip').addEventListener('click', exportZip);
+  $('downloadLayer').addEventListener('click', () => {
+    const ly = layers.find(l => l.p.id === S.view.id);
+    if (!ly) return;
+    const c = ctl();
+    if (ly.sheets.length === 1) download(new Blob([sheetSVG(ly.sheets[0], ly, c)], { type: 'image/svg+xml' }), fileName(ly, ly.sheets[0]));
+    else {
+      const enc = new TextEncoder();
+      download(Zip.make(ly.sheets.map(sh => ({ name: fileName(ly, sh), data: enc.encode(sheetSVG(sh, ly, c)) }))), `stencil${ly.index + 1}.zip`);
+    }
+  });
+  const undo = () => { const ly = S.view.type === 'layer' && layers.find(l => l.p.id === S.view.id); if (ly && ly.p.actions.length) { ly.p.actions.pop(); schedule(0); } };
+  $('undo').addEventListener('click', undo);
+  $('clearEdits').addEventListener('click', () => { const ly = layers.find(l => l.p.id === S.view.id); if (ly) { ly.p.actions.length = 0; schedule(0); } });
+  document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.target.matches('input[type=number]')) { e.preventDefault(); undo(); } });
+
+  // ---------- loading ----------
+  function loadFile(file) {
+    if (!file || !file.type.startsWith('image/')) return;
+    const img = new Image();
+    img.onload = () => {
+      S.img = img; S.imgId++; S.crop = null; S.palette = []; S.view = { type: 'preview' };
+      for (const k in keys) delete keys[k];
+      schedule(0);
+    };
+    img.onerror = () => setStatus('Could not open that image. Try a JPG or PNG.');
+    img.src = URL.createObjectURL(file);
+  }
+  $('file').addEventListener('change', e => loadFile(e.target.files[0]));
+  const stage = $('stage');
+  stage.addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('over'); });
+  stage.addEventListener('dragleave', () => $('drop').classList.remove('over'));
+  stage.addEventListener('drop', e => { e.preventDefault(); $('drop').classList.remove('over'); loadFile(e.dataTransfer.files[0]); });
+  document.addEventListener('paste', e => {
+    const item = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/'));
+    if (item) loadFile(item.getAsFile());
+  });
+  $('resetCrop').addEventListener('click', () => { S.crop = null; schedule(0); });
+
+  for (const el of document.querySelectorAll('#panel input, #panel select')) {
+    if (el.closest('#layerList')) continue;
+    if (el.id === 'canvasColor') { el.addEventListener('input', () => { if (S.view.type === 'preview' && S.img) drawPreview(); }); continue; }
+    el.addEventListener('input', () => { updateSideInfo(); schedule(); });
+  }
+  $('units').addEventListener('change', e => {
+    const u = e.target.value, f = u === 'cm' ? 2.54 : 1 / 2.54;
+    $('width').value = +(+$('width').value * f).toFixed(2);
+    $('margin').value = +(+$('margin').value * f).toFixed(2);
+    updateSideInfo(); schedule();
+  });
+  window.addEventListener('resize', () => { if (S.img) fitCanvas(); });
+  window.StencilApp = { S, get layers() { return layers; }, get G() { return G; }, loadFile, exportZip, sheetSVG, guideText, ctl };
+  updateSideInfo();
+})();

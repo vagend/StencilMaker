@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stencil Maker</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1>Stencil Maker</h1>
+  <label class="btn primary">Open photo<input type="file" id="file" accept="image/*" hidden></label>
+  <button id="exportZip" class="btn" disabled>Export all stencils (ZIP)</button>
+  <span id="status" class="status">Open a photo to start.</span>
+</header>
+<main>
+  <aside id="panel">
+    <details open>
+      <summary>Photo</summary>
+      <div class="row"><label for="brightness">Brightness</label><input type="range" id="brightness" min="-100" max="100" value="0"><output></output></div>
+      <div class="row"><label for="contrast">Contrast</label><input type="range" id="contrast" min="-100" max="100" value="0"><output></output></div>
+      <div class="row"><label for="saturation">Color strength</label><input type="range" id="saturation" min="0" max="200" value="100"><output></output></div>
+      <div class="row"><label for="smoothing">Smoothing</label><input type="range" id="smoothing" min="0" max="6" step="0.5" value="1"><output></output></div>
+      <div class="row"><button id="resetCrop" class="btn small">Reset crop</button></div>
+      <p class="hint">On the <b>Photo</b> tab, drag a box to crop.</p>
+    </details>
+
+    <details open>
+      <summary>Size</summary>
+      <div class="row"><label for="width">Width</label><input type="number" id="width" min="1" step="0.25" value="9"><select id="units"><option value="in">in</option><option value="cm">cm</option></select></div>
+      <div class="row"><label>Height</label><span id="heightOut">–</span></div>
+      <div class="row"><label for="mat">Cricut mat</label><select id="mat"><option value="12x12">12 × 12 in</option><option value="12x24">12 × 24 in</option></select></div>
+      <div class="row"><label for="margin">Border</label><input type="number" id="margin" min="0.25" step="0.25" value="1"><span class="unit">in</span></div>
+      <p class="hint" id="tileInfo"></p>
+    </details>
+
+    <details open>
+      <summary>Layers</summary>
+      <div class="row"><label for="nColors">Layers</label><input type="range" id="nColors" min="2" max="8" value="4"><output></output></div>
+      <div class="row"><label for="layerMode">Style</label>
+        <select id="layerMode">
+          <option value="stacked">Stacked (overlapping)</option>
+          <option value="exact">Separate (no overlap)</option>
+        </select></div>
+      <p class="hint" id="modeHint"></p>
+      <div class="row"><label for="canvasColor">Canvas color</label><input type="color" id="canvasColor" value="#ffffff"></div>
+      <p class="hint">Spray in the order below, lightest first. Click a swatch to set your actual paint color. Tick <b>skip</b> for a color that should stay bare canvas (like a white background).</p>
+      <ol id="layerList"></ol>
+    </details>
+
+    <details open>
+      <summary>Cutting</summary>
+      <div class="row"><label for="minDetail">Smallest detail</label><input type="range" id="minDetail" min="0.5" max="5" step="0.1" value="1.5"><output></output></div>
+      <div class="row"><label for="bridgeMode">Loose pieces</label>
+        <select id="bridgeMode">
+          <option value="auto">Add bridges automatically</option>
+          <option value="assist">Show me, I'll fix them</option>
+        </select></div>
+      <div class="row"><label for="bridgeWidth">Bridge width</label><input type="range" id="bridgeWidth" min="0.8" max="5" step="0.1" value="2"><output></output></div>
+      <div class="row"><label for="extraBridges">Extra bridges</label><input type="checkbox" id="extraBridges" checked><span class="hint inline">on bigger pieces, so they don't flap</span></div>
+      <div class="row"><label for="smoothCurves">Curve smoothing</label><input type="range" id="smoothCurves" min="0.5" max="3" step="0.25" value="1.25"><output></output></div>
+    </details>
+  </aside>
+
+  <section id="viewer">
+    <nav id="tabs"></nav>
+    <div id="stage">
+      <canvas id="canvas" hidden></canvas>
+      <div id="drop" class="drop">
+        <p><b>Drop a photo here</b>, paste one, or click <b>Open photo</b>.</p>
+        <p class="hint">Your photo stays on this computer. Nothing is uploaded.</p>
+      </div>
+    </div>
+    <div id="viewBar">
+      <span id="viewHint"></span>
+      <span class="spacer"></span>
+      <button id="undo" class="btn small">Undo</button>
+      <button id="clearEdits" class="btn small">Clear my fixes</button>
+      <button id="downloadLayer" class="btn small">Download this layer</button>
+    </div>
+  </section>
+</main>
+<script src="js/quantize.js"></script>
+<script src="js/stencil.js"></script>
+<script src="js/trace.js"></script>
+<script src="js/zip.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
