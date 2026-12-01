@@ -10,19 +10,26 @@ leaves your computer (no uploads, no account).
 1. Open `index.html` in Chrome, Edge, Firefox or Safari (or use the hosted page, if set up).
 2. **Open photo**: drag one in, paste one, or click the button.
 3. **Photo tab**: drag a box to crop. Adjust brightness, contrast and color strength.
-4. **Layers**: choose how many colors (2–8). The app picks colors that match the photo and
-   sorts them lightest to darkest, which is the order you spray them.
+4. **Layers**: *Auto* uses the fewest layers that match the photo at the **Color accuracy** you
+   pick, or choose a number yourself. Colors are matched to the photo and sorted lightest to
+   darkest, which is the order you spray them.
+   - **Must-have colors**: on the Photo tab, click a color you want for sure (skin, eyes, a
+     logo). It gets its own layer even with very few layers.
+   - **Shading: Dots** blends paints with printed-style dots for in-between tones, so fewer
+     layers look more like the photo. Every dot is a hole to weed out after cutting.
    - Click a color swatch to set it to the paint you actually have.
    - Tick **skip** for a color that should stay bare canvas, like a white background.
    - Use ▲▼ to change the paint order.
 5. **Size**: enter the finished width. Pick your Cricut mat (12×12 or 12×24). If the stencil
    is bigger than the mat, each layer is split into several sheets.
 6. **Loose pieces** (the middle of an "O", an eye highlight, ...):
-   - *Add bridges automatically*: thin strips hold every piece to the sheet. Where possible,
-     bridges run through areas a later, darker coat will paint over, so the gap gets hidden.
+   - *Keep them: stencil vinyl + transfer tape* (best for photos): no bridges. Cut from
+     adhesive stencil vinyl and lay each layer down with transfer tape, which holds every
+     piece in place.
+   - *Add bridges automatically* (reusable Mylar stencils): thin strips hold every piece to
+     the sheet, routed where a later coat will cover them when possible.
    - *Show me, I'll fix them*: loose pieces are red. On a Stencil tab, drag across a gap to
-     add a bridge, or click a piece to let it fall out (paint goes there instead).
-     Ctrl/Cmd+Z undoes.
+     add a bridge, or click a piece to let it fall out. Ctrl/Cmd+Z undoes.
 7. **Painted preview** shows the finished result, including bridge gaps.
 8. **Export all stencils (ZIP)**: one SVG per stencil sheet, a `paint-guide.txt` with the
    paint order, and a `preview.png`.
@@ -56,7 +63,8 @@ leaves your computer (no uploads, no account).
 
 Plain HTML/CSS/JavaScript with no build step and no dependencies:
 
-- `js/quantize.js`: photo-matched colors (weighted k-means in Lab color space)
+- `js/quantize.js`: photo-matched colors (weighted k-means in Lab color space, must-have colors, dot-mix assignment)
+- `js/filters.js`: edge-preserving smoothing (Kuwahara)
 - `js/stencil.js`: cleanup, loose-piece detection, automatic bridges
 - `js/trace.js`: pixel mask → smooth SVG cut paths
 - `js/zip.js`: minimal ZIP writer

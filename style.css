@@ -45,6 +45,7 @@ input[type=color] { padding: 0; width: 40px; height: 26px; }
 #layerList .name { flex: 1; font-size: 13px; }
 #layerList .badge { font-size: 11px; padding: 1px 6px; border-radius: 9px; background: #ff2d55; color: #fff; }
 #layerList .badge.ok { background: #f0a020; color: #1d2129; }
+#layerList .badge.info { background: #8a94a3; color: #fff; }
 #layerList .mv { border: none; background: none; color: var(--muted); cursor: pointer; padding: 0 2px; font-size: 12px; }
 #layerList label.skip { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 3px; }
 
@@ -66,3 +67,8 @@ input[type=color] { padding: 0; width: 40px; height: 26px; }
   #panel { border-right: none; border-bottom: 1px solid var(--line); max-height: none; }
   #stage { min-height: 60vh; }
 }
+
+.pins { display: flex; flex-wrap: wrap; gap: 5px; }
+.pin { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: 12px; padding: 2px 4px 2px 6px; font-size: 12px; }
+.pin button { border: none; background: none; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0 2px; line-height: 1; }
+.pin button:hover { color: var(--text); }

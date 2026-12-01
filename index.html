@@ -20,9 +20,9 @@
       <div class="row"><label for="brightness">Brightness</label><input type="range" id="brightness" min="-100" max="100" value="0"><output></output></div>
       <div class="row"><label for="contrast">Contrast</label><input type="range" id="contrast" min="-100" max="100" value="0"><output></output></div>
       <div class="row"><label for="saturation">Color strength</label><input type="range" id="saturation" min="0" max="200" value="100"><output></output></div>
-      <div class="row"><label for="smoothing">Smoothing</label><input type="range" id="smoothing" min="0" max="6" step="0.5" value="1"><output></output></div>
+      <div class="row"><label for="smoothing">Smoothing</label><input type="range" id="smoothing" min="0" max="6" step="0.5" value="1.5"><output></output></div>
       <div class="row"><button id="resetCrop" class="btn small">Reset crop</button></div>
-      <p class="hint">On the <b>Photo</b> tab, drag a box to crop.</p>
+      <p class="hint">Smoothing keeps edges sharp and evens out flat areas. On the <b>Photo</b> tab, drag a box to crop.</p>
     </details>
 
     <details open>
@@ -36,7 +36,22 @@
 
     <details open>
       <summary>Layers</summary>
-      <div class="row"><label for="nColors">Layers</label><input type="range" id="nColors" min="2" max="8" value="4"><output></output></div>
+      <div class="row"><label for="nColors">Layers</label>
+        <select id="nColors">
+          <option value="auto" selected>Auto: fewest needed</option>
+          <option>2</option><option>3</option><option>4</option><option>5</option><option>6</option>
+          <option>7</option><option>8</option><option>9</option><option>10</option>
+        </select></div>
+      <div class="row" id="accuracyRow"><label for="accuracy">Color accuracy</label><input type="range" id="accuracy" min="1" max="5" value="3"><output></output></div>
+      <div class="row"><label for="shading">Shading</label>
+        <select id="shading">
+          <option value="dots" selected>Dots (photo-like)</option>
+          <option value="flat">Flat colors only</option>
+        </select></div>
+      <div class="row" id="dotRow"><label for="dotSpacing">Dot spacing</label><input type="range" id="dotSpacing" min="3" max="15" step="0.5" value="6"><output></output></div>
+      <p class="hint" id="dotHint"></p>
+      <div class="row"><label>Must-have colors</label><div id="pins" class="pins"></div></div>
+      <p class="hint">On the <b>Photo</b> tab, click a color you want for sure (skin, eyes, a logo…). It gets its own layer, even with few layers.</p>
       <div class="row"><label for="layerMode">Style</label>
         <select id="layerMode">
           <option value="stacked">Stacked (overlapping)</option>
@@ -53,11 +68,13 @@
       <div class="row"><label for="minDetail">Smallest detail</label><input type="range" id="minDetail" min="0.5" max="5" step="0.1" value="1.5"><output></output></div>
       <div class="row"><label for="bridgeMode">Loose pieces</label>
         <select id="bridgeMode">
+          <option value="keep">Keep them: stencil vinyl + transfer tape</option>
           <option value="auto">Add bridges automatically</option>
           <option value="assist">Show me, I'll fix them</option>
         </select></div>
-      <div class="row"><label for="bridgeWidth">Bridge width</label><input type="range" id="bridgeWidth" min="0.8" max="5" step="0.1" value="2"><output></output></div>
-      <div class="row"><label for="extraBridges">Extra bridges</label><input type="checkbox" id="extraBridges" checked><span class="hint inline">on bigger pieces, so they don't flap</span></div>
+      <p class="hint" id="bridgeHint"></p>
+      <div class="row" id="bridgeRow"><label for="bridgeWidth">Bridge width</label><input type="range" id="bridgeWidth" min="0.8" max="5" step="0.1" value="2"><output></output></div>
+      <div class="row" id="extraRow"><label for="extraBridges">Extra bridges</label><input type="checkbox" id="extraBridges" checked><span class="hint inline">on bigger pieces, so they don't flap</span></div>
       <div class="row"><label for="smoothCurves">Curve smoothing</label><input type="range" id="smoothCurves" min="0.5" max="3" step="0.25" value="1.25"><output></output></div>
     </details>
   </aside>
@@ -81,6 +98,7 @@
   </section>
 </main>
 <script src="js/quantize.js"></script>
+<script src="js/filters.js"></script>
 <script src="js/stencil.js"></script>
 <script src="js/trace.js"></script>
 <script src="js/zip.js"></script>

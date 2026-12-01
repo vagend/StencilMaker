@@ -14,9 +14,10 @@
   const S = {
     img: null, imgId: 0, crop: null,
     view: { type: 'photo' },
-    palette: [], // in paint order: { id, rgb, hex, origRgb, skip, actions: [] }
+    palette: [], // in paint order: { id, rgb, hex, origRgb, skip, pinned, actions: [] }
+    pins: [],    // must-have colors: { u, v } spot in the photo (0..1), rgb filled in when sampled
   };
-  let G = null, prep = null, quant = null, clean = null, layers = [];
+  let G = null, prep = null, bins = null, quant = null, V = null, solid = null, layers = [];
   const keys = {};
 
   // ---------- helpers ----------
@@ -32,7 +33,9 @@
       saturation: +$('saturation').value, smoothing: +$('smoothing').value,
       width: Math.max(0.5, +$('width').value || 1), units: $('units').value,
       mat: $('mat').value, margin: Math.max(0.1, +$('margin').value || 1),
-      nColors: +$('nColors').value, layerMode: $('layerMode').value,
+      nColors: $('nColors').value, accuracy: +$('accuracy').value,
+      shading: $('shading').value, dotSpacing: +$('dotSpacing').value,
+      layerMode: $('layerMode').value,
       canvasColor: $('canvasColor').value,
       minDetail: +$('minDetail').value, bridgeWidth: +$('bridgeWidth').value,
       bridgeMode: $('bridgeMode').value, extraBridges: $('extraBridges').checked,
@@ -87,37 +90,121 @@
       r = gray + (r - gray) * sat; g = gray + (g - gray) * sat; b = gray + (b - gray) * sat;
       d[i] = cf * (r - 128) + 128 + B; d[i + 1] = cf * (g - 128) + 128 + B; d[i + 2] = cf * (b - 128) + 128 + B;
     }
-    const rad = Math.round(c.smoothing * 0.3 * G.ppm);
-    if (rad > 0) boxBlur(d, G.W, G.H, rad);
+    const rad = Math.round(c.smoothing * 0.35 * G.ppm);
+    if (rad > 0) Filters.kuwahara(d, G.W, G.H, rad);
     return d;
   }
 
-  function boxBlur(d, W, H, r) {
-    const n = W * H, a = new Float32Array(n * 3), b = new Float32Array(n * 3), w = 2 * r + 1;
-    for (let i = 0; i < n; i++) { a[i * 3] = d[i * 4]; a[i * 3 + 1] = d[i * 4 + 1]; a[i * 3 + 2] = d[i * 4 + 2]; }
-    const pass = (src, dst, len, count, step, lineStep) => {
-      for (let l = 0; l < count; l++) {
-        const base = l * lineStep;
-        for (let ch = 0; ch < 3; ch++) {
-          const at = k => src[(base + clamp(k, 0, len - 1) * step) * 3 + ch];
-          let sum = 0;
-          for (let k = -r; k <= r; k++) sum += at(k);
-          for (let k = 0; k < len; k++) {
-            dst[(base + k * step) * 3 + ch] = sum / w;
-            sum += at(k + r + 1) - at(k - r);
-          }
+  // ---------- colors ----------
+  // Must-have colors: the photo's color around each picked spot (after the photo settings).
+  function pinColors() {
+    const cr = S.crop || { x: 0, y: 0, w: S.img.naturalWidth, h: S.img.naturalHeight };
+    const out = [], rad = Math.max(2, Math.round(G.ppm));
+    for (const pin of S.pins) {
+      const sx = pin.u * S.img.naturalWidth, sy = pin.v * S.img.naturalHeight;
+      pin.rgb = null;
+      if (sx < cr.x || sy < cr.y || sx >= cr.x + cr.w || sy >= cr.y + cr.h) continue;
+      const wx = Math.floor((sx - cr.x) / cr.w * G.W), wy = Math.floor((sy - cr.y) / cr.h * G.H);
+      const sum = [0, 0, 0];
+      let n = 0;
+      for (let y = Math.max(0, wy - rad); y <= Math.min(G.H - 1, wy + rad); y++) {
+        for (let x = Math.max(0, wx - rad); x <= Math.min(G.W - 1, wx + rad); x++) {
+          const i = (y * G.W + x) * 4;
+          sum[0] += prep[i]; sum[1] += prep[i + 1]; sum[2] += prep[i + 2]; n++;
         }
       }
-    };
-    for (let p = 0; p < 2; p++) { pass(a, b, W, H, 1, W); pass(b, a, H, W, W, 1); }
-    for (let i = 0; i < n; i++) { d[i * 4] = a[i * 3]; d[i * 4 + 1] = a[i * 3 + 1]; d[i * 4 + 2] = a[i * 3 + 2]; }
+      pin.rgb = sum.map(v => Math.round(v / n));
+      out.push(pin.rgb);
+    }
+    return out;
+  }
+
+  // Dot sizes that can actually be cut: every dot at least the smallest detail across, and
+  // every gap between dots too. Returns the dot coverage levels (fraction of area) to use.
+  function dotLevels(c) {
+    if (c.shading !== 'dots') return [];
+    const P = c.dotSpacing, m = c.minDetail * 1.3;
+    const rMin = m / 2, rMax = (P - m) / 2;
+    const tMin = Math.PI * rMin * rMin / (P * P), tMax = Math.PI * rMax * rMax / (P * P);
+    const lo = Math.max(tMin * 1.25, 0.05);
+    if (tMax < lo * 1.6) return [];
+    return [lo, lo + (tMax - lo) / 3, lo + (tMax - lo) * 2 / 3, tMax].map(t => Math.round(t * 1000) / 1000);
+  }
+
+  // Every look a region can have: one solid paint, or a paint (or bare canvas) with dots of a
+  // paint that is sprayed later. Dots are always holes in the later stencil, so they never
+  // make loose pieces.
+  function virtualColors(c, levels, palette, visible) {
+    const order = palette.filter(p => !p.skip);
+    const list = palette.map(p => ({ a: p.id, b: -1, t: 0, lab: Quant.rgbToLab(visible(p)) }));
+    for (const pa of palette) {
+      const ra = pa.skip ? -1 : order.indexOf(pa), A = Quant.rgbToLin(visible(pa));
+      for (const pb of order) {
+        if (order.indexOf(pb) <= ra) continue;
+        const B = Quant.rgbToLin(pb.rgb);
+        for (const t of levels) {
+          if (list.length >= 255) break;
+          const la = Quant.rgbToLab(visible(pa)), lb = Quant.rgbToLab(pb.rgb);
+          const hueJump = Math.hypot(la[1] - lb[1], la[2] - lb[2]);
+          list.push({
+            a: pa.id, b: pb.id, t, pen: DOT_HUE_PENALTY * t * hueJump + DOT_BASE_PENALTY,
+            lab: Quant.linToLab(A[0] * (1 - t) + B[0] * t, A[1] * (1 - t) + B[1] * t, A[2] * (1 - t) + B[2] * t),
+          });
+        }
+      }
+    }
+    return list;
+  }
+
+  const DOT_HUE_PENALTY = 0.6, DOT_BASE_PENALTY = 1.5; // in ΔE; see virtualColors
+  const penalties = list => Float32Array.from(list, v => v.pen || 0);
+  const ACCURACY = [15, 12, 10, 8, 6.5]; // average color difference (ΔE) allowed, rough → very high
+
+  // Picks the paint colors. With "Auto" it tries 2, 3, 4… layers and keeps the first count
+  // that matches the photo well enough (counting what dot shading adds).
+  function chooseColors(c, pins) {
+    if (c.nColors !== 'auto') return Quant.cluster(bins, Math.max(+c.nColors, pins.length), pins);
+    const levels = dotLevels(c), target = ACCURACY[c.accuracy - 1];
+    S.autoTrace = [];
+    let q = null, prev = null;
+    for (let k = Math.max(2, pins.length); k <= 10; k++) {
+      q = Quant.cluster(bins, k, pins);
+      q.score = q.error;
+      if (levels.length) {
+        const pal = q.colors.map((rgb, id) => ({ id, rgb, L: q.lightness[id], skip: false })).sort((a, b) => b.L - a.L);
+        const vl = virtualColors(c, levels, pal, p => p.rgb);
+        q.score = Quant.assign(bins, vl.map(v => v.lab), penalties(vl)).error;
+      }
+      S.autoTrace.push([k, +q.score.toFixed(2)]);
+      if (q.score <= target) break;
+      // One more layer that improves the match by less than 4% isn't worth cutting and spraying.
+      if (prev && prev.score - q.score < 0.04 * prev.score) { q = prev; break; }
+      prev = q;
+    }
+    return q;
+  }
+
+  // Final paint color of every pixel: the region's base paint, or the dot paint where a dot
+  // of the dot grid (rotated 45°, like print) falls.
+  function renderDots(L, list, spacingPx) {
+    const { W, H } = G, out = new Uint8Array(W * H), k = Math.SQRT1_2 / spacingPx;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x, v = list[L[i]];
+        if (v.b < 0) { out[i] = v.a; continue; }
+        const u = (x + y + 1) * k, w = (x - y) * k;
+        const fu = u - Math.floor(u) - 0.5, fw = w - Math.floor(w) - 0.5;
+        out[i] = fu * fu + fw * fw < v.t / Math.PI ? v.b : v.a;
+      }
+    }
+    return out;
   }
 
   // New color groups after re-matching: keep the user's color choices, skips and fixes
   // for groups that are (nearly) the same color as before.
   function updatePalette(q) {
     const old = S.palette.slice(), used = new Set();
-    const fresh = q.colors.map((rgb, id) => ({ id, rgb: rgb.slice(), hex: hex(rgb), origRgb: rgb, L: q.lightness[id], skip: false, actions: [] }));
+    const fresh = q.colors.map((rgb, id) => ({ id, rgb: rgb.slice(), hex: hex(rgb), origRgb: rgb, L: q.lightness[id], pinned: q.pinned[id], skip: false, actions: [] }));
     let allMatched = old.length === fresh.length;
     for (const p of fresh) {
       let best = null, bd = 45;
@@ -142,10 +229,13 @@
     S.palette = fresh;
   }
 
-  function cleanLabels(L0, minPx, K) {
-    const r = minPx >= 5 ? 2 : 1;
+  // Removes speckle. Dot-shaded areas must be big enough to hold a real patch of dots
+  // (about 2 × 2 dots); smaller ones join their neighbor, so shading looks smooth, not scattered.
+  function cleanLabels(L0, minPx, list, spacingPx) {
+    const K = list.length, r = minPx >= 5 ? 2 : 1;
     const L = Stencil.modeFilter(L0, G.W, G.H, r, K);
-    const minArea = Math.max(4, Math.round(minPx * minPx * 1.5));
+    const solidMin = Math.max(4, Math.round(minPx * minPx * 1.5)), dotMin = Math.round((2 * spacingPx) ** 2);
+    const minArea = Int32Array.from(list, v => (v.b < 0 ? solidMin : Math.max(solidMin, dotMin)));
     Stencil.mergeSmall(L, G.W, G.H, minArea, K);
     Stencil.mergeSmall(L, G.W, G.H, minArea, K);
     return L;
@@ -161,7 +251,7 @@
     return order.map((p, k) => {
       let m = new Uint8Array(N);
       for (let i = 0; i < N; i++) {
-        const rk = rank[clean[i]];
+        const rk = rank[solid[i]];
         m[i] = c.layerMode === 'stacked' ? (rk >= k ? 1 : 0) : (rk === k ? 1 : 0);
       }
       m = Stencil.open(m, W, H, minPx / 2);
@@ -172,13 +262,13 @@
       let cover = null;
       if (c.layerMode === 'stacked' && k < order.length - 1) {
         cover = new Uint8Array(N);
-        for (let i = 0; i < N; i++) cover[i] = rank[clean[i]] > k ? 1 : 0;
+        for (let i = 0; i < N; i++) cover[i] = rank[solid[i]] > k ? 1 : 0;
       }
       const ly = { p, index: k, open: new Uint8Array(N), islands: new Uint8Array(N), bridges: new Uint8Array(N), sheets: [], loose: 0, bridgeCount: 0 };
       for (const t of G.tiles) {
         const sh = buildSheet(m, t, p, c, bridgePx, minPx, cover);
         ly.sheets.push(sh);
-        ly.loose += sh.loose; ly.bridgeCount += sh.bridgeCount;
+        ly.loose += sh.loose; ly.bridgeCount += sh.bridgeCount; ly.pieces = (ly.pieces || 0) + sh.pieces;
         const tw = t.x1 - t.x0, th = t.y1 - t.y0;
         for (let y = 0; y < th; y++) {
           for (let x = 0; x < tw; x++) {
@@ -222,7 +312,7 @@
     }
     let bridgeCount = 0;
     if (c.bridgeMode === 'auto') bridgeCount = Stencil.autoBridge(s, SW, SH, info, bridgePx / 2, c.extraBridges, 25 * G.ppm, bridgeMask, cov);
-    return { s, SW, SH, t, islandMask, bridgeMask, loose: c.bridgeMode === 'auto' ? 0 : ids.size, bridgeCount };
+    return { s, SW, SH, t, islandMask, bridgeMask, loose: c.bridgeMode === 'assist' ? ids.size : 0, pieces: ids.size, bridgeCount };
   }
 
   // "+" shaped registration holes in the border, outside each corner of the picture.
@@ -263,17 +353,36 @@
       const c = ctl();
       G = geometry(c);
       const kPrep = JSON.stringify([S.imgId, S.crop, G.W, G.H, c.brightness, c.contrast, c.saturation, c.smoothing]);
-      if (kPrep !== keys.prep) { prep = prepare(c); keys.prep = kPrep; keys.quant = null; }
-      const kQuant = kPrep + '|' + c.nColors;
-      if (kQuant !== keys.quant) { quant = Quant.run(prep, G.W, G.H, c.nColors); updatePalette(quant); keys.quant = kQuant; keys.clean = null; }
-      const kClean = kQuant + '|' + c.minDetail;
-      if (kClean !== keys.clean) { clean = cleanLabels(quant.labels, c.minDetail * G.ppm, S.palette.length); keys.clean = kClean; }
+      if (kPrep !== keys.prep) { prep = prepare(c); bins = Quant.makeBins(prep, G.W * G.H); keys.prep = kPrep; keys.quant = null; }
+      const pins = pinColors(), levels = dotLevels(c);
+      const kQuant = JSON.stringify([kPrep, c.nColors, pins, c.nColors === 'auto' ? [c.accuracy, levels] : 0]);
+      if (kQuant !== keys.quant) { quant = chooseColors(c, pins); updatePalette(quant); keys.quant = kQuant; keys.assign = null; }
+      const kAssign = JSON.stringify([kQuant, levels, levels.length ? [S.palette.map(p => [p.id, p.skip, p.rgb]), c.canvasColor] : 0]);
+      if (kAssign !== keys.assign) {
+        if (levels.length) {
+          const canvasRgb = rgbOf(c.canvasColor);
+          V = virtualColors(c, levels, S.palette, p => (p.skip ? canvasRgb : p.rgb));
+          V.labels = Quant.toPixels(bins, Quant.assign(bins, V.map(v => v.lab), penalties(V)).binLabel);
+        } else {
+          V = quant.colors.map((_, id) => ({ a: id, b: -1, t: 0 }));
+          V.labels = Quant.toPixels(bins, quant.binLabel);
+        }
+        keys.assign = kAssign; keys.clean = null;
+      }
+      const kClean = JSON.stringify([kAssign, c.minDetail, c.dotSpacing]);
+      if (kClean !== keys.clean) {
+        const cl = cleanLabels(V.labels, c.minDetail * G.ppm, V, c.dotSpacing * G.ppm);
+        solid = renderDots(cl, V, c.dotSpacing * G.ppm);
+        keys.clean = kClean;
+      }
       layers = buildLayers(c);
       $('exportZip').disabled = layers.length === 0;
       render();
       const loose = layers.reduce((n, l) => n + l.loose, 0);
       const sheets = G.tiles.length;
       let msg = `${layers.length} stencil${layers.length === 1 ? '' : 's'}`;
+      if (c.nColors === 'auto') msg += ` (auto)`;
+      if (c.shading === 'dots' && !levels.length) msg += ' · dots off: spacing too small for the smallest detail';
       if (sheets > 1) msg += ` × ${sheets} sheets each`;
       if (loose) msg += ` · ${loose} loose piece${loose === 1 ? '' : 's'} to fix (red)`;
       msg += ` · ${Math.round(performance.now() - t0)} ms`;
@@ -326,6 +435,31 @@
       ctx.strokeRect(r.x, r.y, r.w, r.h);
       ctx.restore();
     }
+    drawPins();
+  }
+
+  function addPin(sx, sy) {
+    const cr = S.crop || { x: 0, y: 0, w: S.img.naturalWidth, h: S.img.naturalHeight };
+    if (sx < cr.x || sy < cr.y || sx >= cr.x + cr.w || sy >= cr.y + cr.h) { setStatus('Pick a color inside the cropped area.'); return; }
+    if (S.pins.length >= 8) { setStatus('Up to 8 must-have colors.'); return; }
+    S.pins.push({ u: sx / S.img.naturalWidth, v: sy / S.img.naturalHeight });
+    drawPhoto();
+    schedule(0);
+  }
+
+  function drawPins() {
+    const r = Math.max(6, canvas.width / 90);
+    ctx.save();
+    S.pins.forEach((pin, i) => {
+      const x = pin.u * canvas.width, y = pin.v * canvas.height;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI);
+      ctx.fillStyle = pin.rgb ? hex(pin.rgb) : '#888'; ctx.fill();
+      ctx.lineWidth = r / 3; ctx.strokeStyle = '#fff'; ctx.stroke();
+      ctx.lineWidth = r / 6; ctx.strokeStyle = '#000'; ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.font = `bold ${r * 1.4}px system-ui`; ctx.textBaseline = 'middle';
+      ctx.fillText(String(i + 1), x + r * 1.4, y);
+    });
+    ctx.restore();
   }
 
   function drawPreview() {
@@ -383,11 +517,24 @@
       const o = el.parentElement.querySelector('output');
       if (!o) continue;
       const v = +el.value;
-      o.textContent = ['minDetail', 'bridgeWidth'].includes(el.id) ? v.toFixed(1) + ' mm'
-        : el.id === 'saturation' ? v + '%' : String(v);
+      o.textContent = ['minDetail', 'bridgeWidth', 'dotSpacing'].includes(el.id) ? v.toFixed(1) + ' mm'
+        : el.id === 'saturation' ? v + '%'
+        : el.id === 'accuracy' ? ['rough', 'fair', 'good', 'high', 'very high'][v - 1] : String(v);
     }
     const c = ctl();
     document.querySelector('#margin + .unit').textContent = c.units;
+    $('accuracyRow').hidden = c.nColors !== 'auto';
+    $('bridgeRow').hidden = $('extraRow').hidden = c.bridgeMode !== 'auto' && c.bridgeMode !== 'assist';
+    $('bridgeHint').textContent = {
+      keep: 'Best for photos: no bridge lines in the picture. Cut from adhesive stencil vinyl, weed out the holes, and use transfer tape to lay each layer down. The tape keeps every separate piece in its place. Each stencil is used once.',
+      auto: 'For reusable stencils (Mylar, stencil film). Bridges leave thin unpainted lines.',
+      assist: 'For reusable stencils. Red pieces would fall out. Fix them on each Stencil tab.',
+    }[c.bridgeMode];
+    $('dotRow').hidden = $('dotHint').hidden = c.shading !== 'dots';
+    const lv = dotLevels(c);
+    $('dotHint').textContent = lv.length
+      ? `Blends paints with dots ${(c.minDetail * 1.3).toFixed(1)}–${(c.dotSpacing - c.minDetail * 1.3).toFixed(1)} mm across, like a printed photo. Looks best from a few feet away. Wider spacing gives more shades but coarser dots. Every dot is a hole to pop out after cutting.`
+      : 'Dot spacing must be at least about 3× the smallest detail. Dots are off.';
     $('modeHint').textContent = c.layerMode === 'stacked'
       ? 'Each stencil also opens the areas of the darker colors that come after it, so layers overlap and small misalignments don\'t leave gaps. Best for spray paint.'
       : 'Each stencil only opens its own color. Fewer overspray layers, but you must line them up exactly.';
@@ -401,7 +548,25 @@
     $('tileInfo').textContent = t;
   }
 
+  function renderPins() {
+    const box = $('pins');
+    box.innerHTML = '';
+    S.pins.forEach((pin, i) => {
+      const chip = document.createElement('span');
+      chip.className = 'pin';
+      chip.innerHTML = `<span class="sw" style="background:${pin.rgb ? hex(pin.rgb) : '#888'}"></span>${i + 1}<button title="Remove this must-have color">×</button>`;
+      chip.querySelector('button').addEventListener('click', () => {
+        S.pins.splice(i, 1);
+        if (S.view.type === 'photo') drawPhoto();
+        renderPins(); schedule(0);
+      });
+      box.appendChild(chip);
+    });
+    if (!S.pins.length) box.innerHTML = '<span class="hint inline">None yet.</span>';
+  }
+
   function renderLayerList() {
+    renderPins();
     const ol = $('layerList');
     ol.innerHTML = '';
     let n = 0;
@@ -414,15 +579,18 @@
       let badge = '';
       if (ly && ly.loose) badge = `<span class="badge" title="Loose pieces that would fall out">${ly.loose} loose</span>`;
       else if (ly && ly.bridgeCount) badge = `<span class="badge ok" title="Bridges added automatically">${ly.bridgeCount} bridges</span>`;
+      else if (ly && ly.pieces && ctl().bridgeMode === 'keep') badge = `<span class="badge info" title="Separate pieces the transfer tape holds in place">${ly.pieces} pieces</span>`;
       li.innerHTML = `<span class="num">${num}</span>
         <input type="color" value="${p.hex}" title="Your paint color">
-        <span class="name">${p.skip ? 'bare canvas' : p.hex}</span>${badge}
+        <span class="name">${p.skip ? 'bare canvas' : p.hex}${p.pinned ? ' <span title="Must-have color">📌</span>' : ''}</span>${badge}
         <label class="skip" title="Don't paint this color, leave the canvas bare"><input type="checkbox" ${p.skip ? 'checked' : ''}>skip</label>
         <button class="mv" title="Paint earlier">▲</button><button class="mv" title="Paint later">▼</button>`;
       const [color, skip] = li.querySelectorAll('input');
       const [up, down] = li.querySelectorAll('.mv');
       color.addEventListener('click', e => e.stopPropagation());
-      color.addEventListener('input', () => { p.hex = color.value; p.rgb = rgbOf(p.hex); renderTabs(); if (S.view.type === 'preview') drawPreview(); li.querySelector('.name').textContent = p.hex; });
+      color.addEventListener('input', () => { p.hex = color.value; p.rgb = rgbOf(p.hex); renderTabs(); if (S.view.type === 'preview') drawPreview(); });
+      // With dot shading, which paint mix best matches each area depends on the real paint colors.
+      color.addEventListener('change', () => { if (ctl().shading === 'dots') schedule(0); else renderLayerList(); });
       skip.parentElement.addEventListener('click', e => e.stopPropagation());
       skip.addEventListener('change', () => { p.skip = skip.checked; schedule(0); });
       const move = d => e => {
@@ -461,12 +629,13 @@
     const v = S.view, isLayer = v.type === 'layer';
     $('undo').hidden = $('clearEdits').hidden = $('downloadLayer').hidden = !isLayer;
     let h = '';
-    if (v.type === 'photo') h = 'Drag a box to crop. Tip: cut out a busy background first, or mark its color as skip.';
+    if (v.type === 'photo') h = 'Click a color that must get its own layer (a must-have color). Drag a box to crop.';
     else if (v.type === 'preview') h = 'What the painted canvas will look like, including bridge gaps. Click a color to open its stencil.';
     else {
       const ly = layers.find(l => l.p.id === v.id);
       h = 'Gray = stencil sheet, white = cut out (paint goes through)';
-      h += ly.loose ? ', red = loose pieces. Drag across a gap to add a bridge, or click a red piece to let it fall out (paint over it).'
+      if (ctl().bridgeMode === 'keep') h += '. Separate pieces stay on the transfer tape, so nothing needs bridges.';
+      else h += ly.loose ? ', red = loose pieces. Drag across a gap to add a bridge, or click a red piece to let it fall out (paint over it).'
         : ', orange = bridges. Drag across a gap to add your own bridge, or click a bridged piece to let it fall out instead.';
       $('undo').disabled = !ly.p.actions.length;
       $('clearEdits').disabled = !ly.p.actions.length;
@@ -502,7 +671,7 @@
     const moved = Math.hypot(e.clientX - d.cx, e.clientY - d.cy) > 5;
     const v = S.view;
     if (v.type === 'photo') {
-      if (!moved) { drawPhoto(); return; }
+      if (!moved) { addPin(d.x0 / S.photoScale, d.y0 / S.photoScale); return; }
       const sc = S.photoScale;
       const x = Math.min(d.x0, d.x1) / sc, y = Math.min(d.y0, d.y1) / sc, w = Math.abs(d.x1 - d.x0) / sc, h = Math.abs(d.y1 - d.y0) / sc;
       if (w < 20 || h < 20) { drawPhoto(); return; }
@@ -571,7 +740,9 @@
       '  - The + marks in the corners are registration marks. On stencil 1, lightly spray or pencil through them.',
       '    Line up each later stencil\'s + marks over those before spraying.',
       '  - Light, even coats from about 8-12 in away. Repositionable spray adhesive on the back stops paint creeping under.',
-      '  - Bridges leave thin unpainted lines. Touch them up with a brush, or shift the stencil slightly and spray again.',
+      c.bridgeMode === 'keep'
+        ? '  - Cut from adhesive stencil vinyl. Weed out every cut-out area (and dot), put transfer tape over the stencil, lay it on the canvas lining up the + marks, rub it down, peel the tape off, spray, then peel the stencil. Let paint dry before the next layer.'
+        : '  - Bridges leave thin unpainted lines. Touch them up with a brush, or shift the stencil slightly and spray again.',
     ];
     return lines.filter(l => l !== null).join('\n') + '\n';
   }
@@ -612,7 +783,7 @@
     if (!file || !file.type.startsWith('image/')) return;
     const img = new Image();
     img.onload = () => {
-      S.img = img; S.imgId++; S.crop = null; S.palette = []; S.view = { type: 'preview' };
+      S.img = img; S.imgId++; S.crop = null; S.palette = []; S.pins = []; S.view = { type: 'preview' };
       for (const k in keys) delete keys[k];
       schedule(0);
     };
@@ -632,7 +803,11 @@
 
   for (const el of document.querySelectorAll('#panel input, #panel select')) {
     if (el.closest('#layerList')) continue;
-    if (el.id === 'canvasColor') { el.addEventListener('input', () => { if (S.view.type === 'preview' && S.img) drawPreview(); }); continue; }
+    if (el.id === 'canvasColor') {
+      el.addEventListener('input', () => { if (S.view.type === 'preview' && S.img) drawPreview(); });
+      el.addEventListener('change', () => { if (ctl().shading === 'dots') schedule(0); }); // dots over bare canvas
+      continue;
+    }
     el.addEventListener('input', () => { updateSideInfo(); schedule(); });
   }
   $('units').addEventListener('change', e => {

@@ -53,21 +53,27 @@ const Stencil = (() => {
   // Removes strips of stencil material thinner than ~2r (they would tear).
   const close = (m, W, H, r) => (r < 0.5 ? m : erode(dilate(m, W, H, r), W, H, r));
 
-  // Majority filter on the color labels: removes speckle.
+  // Majority filter on the color labels: removes speckle. Works for up to 256 labels.
   function modeFilter(L, W, H, r, K) {
-    const out = new Uint8Array(W * H), cnt = new Int32Array(K);
+    const out = new Uint8Array(W * H), cnt = new Int32Array(Math.max(K, 256));
     for (let y = 0; y < H; y++) {
       const y0 = Math.max(0, y - r), y1 = Math.min(H - 1, y + r);
       for (let x = 0; x < W; x++) {
         const x0 = Math.max(0, x - r), x1 = Math.min(W - 1, x + r);
-        cnt.fill(0);
+        const own = L[y * W + x];
+        let best = own, bc = 0;
         for (let yy = y0; yy <= y1; yy++) {
           const row = yy * W;
-          for (let xx = x0; xx <= x1; xx++) cnt[L[row + xx]]++;
+          for (let xx = x0; xx <= x1; xx++) {
+            const c = L[row + xx], v = ++cnt[c];
+            if (v > bc || (v === bc && c === own)) { bc = v; best = c; }
+          }
         }
-        const own = L[y * W + x];
-        let best = own, bc = cnt[own];
-        for (let c = 0; c < K; c++) if (cnt[c] > bc) { bc = cnt[c]; best = c; }
+        if (cnt[own] === bc) best = own;
+        for (let yy = y0; yy <= y1; yy++) {
+          const row = yy * W;
+          for (let xx = x0; xx <= x1; xx++) cnt[L[row + xx]] = 0;
+        }
         out[y * W + x] = best;
       }
     }
@@ -75,8 +81,9 @@ const Stencil = (() => {
   }
 
   // Color areas smaller than minArea pixels are given the color of the neighbor they touch most.
+  // minArea: one number, or an array with a minimum per label.
   function mergeSmall(L, W, H, minArea, K) {
-    const N = W * H, seen = new Uint8Array(N), q = new Int32Array(N), nb = new Int32Array(K);
+    const N = W * H, seen = new Uint8Array(N), q = new Int32Array(N), nb = new Int32Array(Math.max(K, 256));
     for (let s = 0; s < N; s++) {
       if (seen[s]) continue;
       const lab = L[s];
@@ -89,7 +96,7 @@ const Stencil = (() => {
         if (p >= W && !seen[p - W] && L[p - W] === lab) { seen[p - W] = 1; q[qt++] = p - W; }
         if (p < N - W && !seen[p + W] && L[p + W] === lab) { seen[p + W] = 1; q[qt++] = p + W; }
       }
-      if (qt >= minArea) continue;
+      if (qt >= (typeof minArea === 'number' ? minArea : minArea[lab])) continue;
       nb.fill(0);
       for (let i = 0; i < qt; i++) {
         const p = q[i], x = p % W;
@@ -99,7 +106,7 @@ const Stencil = (() => {
         if (p < N - W && L[p + W] !== lab) nb[L[p + W]]++;
       }
       let best = -1, bc = 0;
-      for (let c = 0; c < K; c++) if (nb[c] > bc) { bc = nb[c]; best = c; }
+      for (let c = 0; c < nb.length; c++) if (nb[c] > bc) { bc = nb[c]; best = c; }
       if (best >= 0) for (let i = 0; i < qt; i++) L[q[i]] = best;
     }
   }
