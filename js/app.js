@@ -8,6 +8,8 @@
   const MATS = {
     '12x12': { w: 11.5 * IN, h: 11.5 * IN, name: '12 × 12 in mat' },
     '12x24': { w: 11.5 * IN, h: 23.5 * IN, name: '12 × 24 in mat' },
+    // Cricut Maker 3 / Explore 3 cut "Smart" materials straight off the roll, up to 12 ft.
+    roll: { w: 11.5 * IN, h: 140 * IN, name: 'roll (no mat)' },
   };
   const SHEET = [154, 162, 174], OPEN = [255, 255, 255], ISLAND = [255, 45, 85], BRIDGE = [240, 160, 32];
 
@@ -32,7 +34,7 @@
       brightness: +$('brightness').value, contrast: +$('contrast').value,
       saturation: +$('saturation').value, smoothing: +$('smoothing').value,
       width: Math.max(0.5, +$('width').value || 1), units: $('units').value,
-      mat: $('mat').value, margin: Math.max(0.1, +$('margin').value || 1),
+      mat: $('mat').value, cropShape: $('cropShape').value, margin: Math.max(0.1, +$('margin').value || 1),
       nColors: $('nColors').value, accuracy: +$('accuracy').value,
       shading: $('shading').value, dotSpacing: +$('dotSpacing').value,
       layerMode: $('layerMode').value,
@@ -46,31 +48,31 @@
   // ---------- geometry & sheets ----------
   function geometry(c) {
     const cr = S.crop || { x: 0, y: 0, w: S.img.naturalWidth, h: S.img.naturalHeight };
-    const wMM = Math.max(20, toMM(c.width, c.units)), hMM = wMM * cr.h / cr.w;
-    const ppm = clamp(1600 / Math.max(wMM, hMM), 1.5, 8); // working pixels per mm
+    const wMM = Math.max(20, toMM(c.width, c.units)), hMM = wMM * (+c.cropShape > 0 ? +c.cropShape : cr.h / cr.w);
+    const ppm = clamp(2000 / Math.max(wMM, hMM), 1.5, 8); // working pixels per mm
     const W = Math.max(16, Math.round(wMM * ppm)), H = Math.max(16, Math.round(hMM * ppm));
-    const marginMM = Math.max(5, toMM(c.margin, c.units));
-    const mat = MATS[c.mat];
+    const marginMM = Math.max(5, toMM(c.margin, c.units)), mp = Math.round(marginMM * ppm);
+    // Each layer is one big stencil (picture + border all round). If it's bigger than the
+    // mat, it is cut into equal pieces that butt edge to edge and tape together.
+    const mat = MATS[c.mat], sheetW = wMM + 2 * marginMM, sheetH = hMM + 2 * marginMM;
     let best = null;
     for (const [mw, mh] of [[mat.w, mat.h], [mat.h, mat.w]]) {
-      const aw = mw - 2 * marginMM, ah = mh - 2 * marginMM;
-      if (aw < 10 || ah < 10) continue;
-      const cols = Math.ceil(wMM / aw - 1e-9), rows = Math.ceil(hMM / ah - 1e-9);
+      const cols = Math.ceil(sheetW / mw - 1e-9), rows = Math.ceil(sheetH / mh - 1e-9);
       if (!best || cols * rows < best.cols * best.rows) best = { cols, rows };
     }
-    const badMargin = !best;
-    if (!best) best = { cols: 1, rows: 1 };
-    const tiles = [];
+    const badMargin = false;
+    const SWt = W + 2 * mp, SHt = H + 2 * mp, tiles = [];
     for (let r = 0; r < best.rows; r++) {
       for (let k = 0; k < best.cols; k++) {
-        tiles.push({
-          r, c: k,
-          x0: Math.round(k * W / best.cols), x1: Math.round((k + 1) * W / best.cols),
-          y0: Math.round(r * H / best.rows), y1: Math.round((r + 1) * H / best.rows),
-        });
+        const sx0 = Math.round(k * SWt / best.cols), sx1 = Math.round((k + 1) * SWt / best.cols);
+        const sy0 = Math.round(r * SHt / best.rows), sy1 = Math.round((r + 1) * SHt / best.rows);
+        const x0 = clamp(sx0 - mp, 0, W), x1 = clamp(sx1 - mp, 0, W), y0 = clamp(sy0 - mp, 0, H), y1 = clamp(sy1 - mp, 0, H);
+        // ox, oy: where the picture part starts inside this piece
+        tiles.push({ r, c: k, sx0, sx1, sy0, sy1, x0, x1, y0, y1, ox: x0 + mp - sx0, oy: y0 + mp - sy0 });
       }
     }
-    return { wMM, hMM, ppm, W, H, marginMM, mp: Math.round(marginMM * ppm), cols: best.cols, rows: best.rows, tiles, badMargin, mat };
+    return { wMM, hMM, ppm, W, H, marginMM, mp, SWt, SHt, cols: best.cols, rows: best.rows, tiles, badMargin, mat,
+      pieceW: sheetW / best.cols, pieceH: sheetH / best.rows };
   }
 
   // ---------- photo -> working image ----------
@@ -272,7 +274,7 @@
         const tw = t.x1 - t.x0, th = t.y1 - t.y0;
         for (let y = 0; y < th; y++) {
           for (let x = 0; x < tw; x++) {
-            const si = (y + G.mp) * sh.SW + x + G.mp, gi = (t.y0 + y) * W + t.x0 + x;
+            const si = (y + t.oy) * sh.SW + x + t.ox, gi = (t.y0 + y) * W + t.x0 + x;
             ly.open[gi] = sh.s[si]; ly.islands[gi] = sh.islandMask[si]; ly.bridges[gi] = sh.bridgeMask[si];
           }
         }
@@ -282,14 +284,14 @@
   }
 
   function buildSheet(m, t, p, c, bridgePx, minPx, cover) {
-    const mp = G.mp, tw = t.x1 - t.x0, th = t.y1 - t.y0, SW = tw + 2 * mp, SH = th + 2 * mp;
+    const tw = t.x1 - t.x0, th = t.y1 - t.y0, SW = t.sx1 - t.sx0, SH = t.sy1 - t.sy0, { ox, oy } = t;
     const s = new Uint8Array(SW * SH);
-    for (let y = 0; y < th; y++) s.set(m.subarray((t.y0 + y) * G.W + t.x0, (t.y0 + y) * G.W + t.x1), (y + mp) * SW + mp);
+    for (let y = 0; y < th; y++) s.set(m.subarray((t.y0 + y) * G.W + t.x0, (t.y0 + y) * G.W + t.x1), (y + oy) * SW + ox);
     addRegMarks(s, SW, SH, t, minPx);
     let cov = null;
     if (cover) {
       cov = new Uint8Array(SW * SH);
-      for (let y = 0; y < th; y++) cov.set(cover.subarray((t.y0 + y) * G.W + t.x0, (t.y0 + y) * G.W + t.x1), (y + mp) * SW + mp);
+      for (let y = 0; y < th; y++) cov.set(cover.subarray((t.y0 + y) * G.W + t.x0, (t.y0 + y) * G.W + t.x1), (y + oy) * SW + ox);
     }
 
     const info = Stencil.findPieces(s, SW, SH);
@@ -298,7 +300,7 @@
       if (a.type !== 'drop') continue;
       const gx = Math.floor(a.x * G.W), gy = Math.floor(a.y * G.H);
       if (gx < t.x0 || gx >= t.x1 || gy < t.y0 || gy >= t.y1) continue;
-      const cid = info.comp[(gy - t.y0 + mp) * SW + gx - t.x0 + mp];
+      const cid = info.comp[(gy - t.y0 + oy) * SW + gx - t.x0 + ox];
       if (cid >= 0 && cid !== info.main) drop.add(cid);
     }
     const minArea = minPx * minPx;
@@ -315,28 +317,24 @@
     return { s, SW, SH, t, islandMask, bridgeMask, loose: c.bridgeMode === 'assist' ? ids.size : 0, pieces: ids.size, bridgeCount };
   }
 
-  // "+" shaped registration holes in the border, outside each corner of the picture.
+  // "+" shaped registration holes in the border, outside the four corners of the picture.
   // Same spot on every layer: spray or pencil through them on layer 1, line the others up.
-  // On split (multi-sheet) stencils, corners whose mark would land on the picture are skipped.
+  // When a layer is cut in pieces, each mark is on the piece that holds that corner.
   function addRegMarks(s, SW, SH, t, minPx) {
-    const mp = G.mp, tw = t.x1 - t.x0, th = t.y1 - t.y0;
-    const arm = Math.min(mp * 0.3, 6 * G.ppm), hw = Math.max(0.6 * G.ppm, minPx / 2, 1);
-    const corners = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([sx, sy]) => {
-      const cx = sx < 0 ? mp / 2 : mp + tw + mp / 2, cy = sy < 0 ? mp / 2 : mp + th + mp / 2;
-      const gx = t.x0 - mp + cx, gy = t.y0 - mp + cy;
-      return { cx, cy, safe: gx < 0 || gx > G.W || gy < 0 || gy > G.H };
-    });
-    const use = corners.some(k => k.safe) ? corners.filter(k => k.safe) : corners;
-    for (const { cx, cy } of use) {
-      for (let y = Math.floor(cy - arm); y <= Math.ceil(cy + arm); y++) {
-        for (let x = Math.floor(cx - arm); x <= Math.ceil(cx + arm); x++) {
-          if (x < 0 || y < 0 || x >= SW || y >= SH) continue;
-          const dx = Math.abs(x + 0.5 - cx), dy = Math.abs(y + 0.5 - cy);
-          if ((dx <= arm && dy <= hw) || (dx <= hw && dy <= arm)) s[y * SW + x] = 1;
+    const mp = G.mp, arm = Math.min(mp * 0.3, 6 * G.ppm), hw = Math.max(0.6 * G.ppm, minPx / 2, 1);
+    for (const gx of [mp / 2, G.SWt - mp / 2]) {
+      for (const gy of [mp / 2, G.SHt - mp / 2]) {
+        const cx = gx - t.sx0, cy = gy - t.sy0;
+        for (let y = Math.max(0, Math.floor(cy - arm)); y <= Math.min(SH - 1, Math.ceil(cy + arm)); y++) {
+          for (let x = Math.max(0, Math.floor(cx - arm)); x <= Math.min(SW - 1, Math.ceil(cx + arm)); x++) {
+            const dx = Math.abs(x + 0.5 - cx), dy = Math.abs(y + 0.5 - cy);
+            if ((dx <= arm && dy <= hw) || (dx <= hw && dy <= arm)) s[y * SW + x] = 1;
+          }
         }
       }
     }
   }
+
 
   // ---------- run ----------
   let timer = null;
@@ -438,6 +436,30 @@
     drawPins();
   }
 
+  // Largest centered crop with the chosen shape (height / width), or null for the whole photo.
+  function shapeCrop(ratio) {
+    if (!(ratio > 0)) return null;
+    const iw = S.img.naturalWidth, ih = S.img.naturalHeight;
+    let w = iw, h = Math.round(iw * ratio);
+    if (h > ih) { h = ih; w = Math.round(ih / ratio); }
+    return { x: Math.round((iw - w) / 2), y: Math.round((ih - h) / 2), w, h };
+  }
+
+  // Keeps a dragged crop box at the chosen shape and inside the photo.
+  function shapeDrag(d) {
+    const ratio = +ctl().cropShape;
+    let w = Math.abs(d.x1 - d.x0), h = Math.abs(d.y1 - d.y0);
+    if (ratio > 0) {
+      h = w * ratio;
+      const sx = Math.sign(d.x1 - d.x0) || 1, sy = Math.sign(d.y1 - d.y0) || 1;
+      const maxW = sx > 0 ? canvas.width - d.x0 : d.x0, maxH = sy > 0 ? canvas.height - d.y0 : d.y0;
+      const k = Math.min(1, maxW / w || 1, maxH / h || 1);
+      w *= k; h *= k;
+      return { x: sx > 0 ? d.x0 : d.x0 - w, y: sy > 0 ? d.y0 : d.y0 - h, w, h };
+    }
+    return { x: Math.min(d.x0, d.x1), y: Math.min(d.y0, d.y1), w, h };
+  }
+
   function addPin(sx, sy) {
     const cr = S.crop || { x: 0, y: 0, w: S.img.naturalWidth, h: S.img.naturalHeight };
     if (sx < cr.x || sy < cr.y || sx >= cr.x + cr.w || sy >= cr.y + cr.h) { setStatus('Pick a color inside the cropped area.'); return; }
@@ -505,8 +527,8 @@
     ctx.strokeStyle = 'rgba(46,107,230,.9)'; ctx.lineWidth = Math.max(1.5, G.W / 500); ctx.setLineDash([10, 7]);
     ctx.beginPath();
     for (const t of G.tiles) {
-      if (t.x0 > 0) { ctx.moveTo(t.x0, t.y0); ctx.lineTo(t.x0, t.y1); }
-      if (t.y0 > 0) { ctx.moveTo(t.x0, t.y0); ctx.lineTo(t.x1, t.y0); }
+      if (t.c > 0) { ctx.moveTo(t.sx0 - G.mp, 0); ctx.lineTo(t.sx0 - G.mp, G.H); }
+      if (t.r > 0) { ctx.moveTo(0, t.sy0 - G.mp); ctx.lineTo(G.W, t.sy0 - G.mp); }
     }
     ctx.stroke(); ctx.restore();
   }
@@ -540,11 +562,10 @@
       : 'Each stencil only opens its own color. Fewer overspray layers, but you must line them up exactly.';
     if (!G) { $('heightOut').textContent = '–'; $('tileInfo').textContent = ''; return; }
     $('heightOut').textContent = fmtLen(G.hMM, c.units);
-    const sw = G.wMM / G.cols + 2 * G.marginMM, shh = G.hMM / G.rows + 2 * G.marginMM;
-    let t = `Each stencil sheet: ${fmtLen(sw, c.units)} × ${fmtLen(shh, c.units)} (picture + border). `;
-    if (G.badMargin) t += 'The border is too wide for this mat. Make it smaller.';
-    else if (G.tiles.length === 1) t += `Fits one ${G.mat.name}.`;
-    else t += `Too big for one ${G.mat.name}: each layer is split into ${G.cols} × ${G.rows} = ${G.tiles.length} sheets (blue dashed lines).`;
+    const full = `${fmtLen(G.wMM + 2 * G.marginMM, c.units)} × ${fmtLen(G.hMM + 2 * G.marginMM, c.units)}`;
+    let t = `Each stencil: ${full} (picture + border). `;
+    if (G.tiles.length === 1) t += `Fits one ${G.mat.name}.`;
+    else t += `Cut on a ${G.mat.name} in ${G.cols} × ${G.rows} = ${G.tiles.length} pieces of about ${fmtLen(G.pieceW, c.units)} × ${fmtLen(G.pieceH, c.units)} that butt together (blue dashed lines).`;
     $('tileInfo').textContent = t;
   }
 
@@ -660,7 +681,7 @@
     const p = toCanvas(e);
     drag.x1 = clamp(p.x, 0, canvas.width); drag.y1 = clamp(p.y, 0, canvas.height);
     if (S.view.type === 'photo') {
-      drawPhoto({ x: Math.min(drag.x0, drag.x1), y: Math.min(drag.y0, drag.y1), w: Math.abs(drag.x1 - drag.x0), h: Math.abs(drag.y1 - drag.y0) });
+      drawPhoto(shapeDrag(drag));
     } else if (S.view.type === 'layer') {
       drawLayer(layers.find(l => l.p.id === S.view.id), drag);
     }
@@ -673,7 +694,7 @@
     if (v.type === 'photo') {
       if (!moved) { addPin(d.x0 / S.photoScale, d.y0 / S.photoScale); return; }
       const sc = S.photoScale;
-      const x = Math.min(d.x0, d.x1) / sc, y = Math.min(d.y0, d.y1) / sc, w = Math.abs(d.x1 - d.x0) / sc, h = Math.abs(d.y1 - d.y0) / sc;
+      const r = shapeDrag(d), x = r.x / sc, y = r.y / sc, w = r.w / sc, h = r.h / sc;
       if (w < 20 || h < 20) { drawPhoto(); return; }
       S.crop = { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
       drawPhoto();
@@ -722,12 +743,12 @@
   }
 
   function guideText(c) {
-    const sw = G.wMM / G.cols + 2 * G.marginMM, sh = G.hMM / G.rows + 2 * G.marginMM;
+    const sw = G.wMM + 2 * G.marginMM, sh = G.hMM + 2 * G.marginMM;
     const lines = [
       'STENCIL MAKER: PAINT GUIDE', '',
       `Picture size: ${fmtLen(G.wMM, 'in')} x ${fmtLen(G.hMM, 'in')} (${fmtLen(G.wMM, 'cm')} x ${fmtLen(G.hMM, 'cm')})`,
-      `Stencil sheet size: ${fmtLen(sw, 'in')} x ${fmtLen(sh, 'in')}, on a ${G.mat.name}`,
-      G.tiles.length > 1 ? `Each layer is split into ${G.cols} x ${G.rows} sheets (files end in _row#-col#).` : null,
+      `Stencil size: ${fmtLen(sw, 'in')} x ${fmtLen(sh, 'in')} (picture + border), cut on a ${G.mat.name}`,
+      G.tiles.length > 1 ? `Each stencil is cut in ${G.cols} x ${G.rows} pieces of about ${fmtLen(G.pieceW, 'in')} x ${fmtLen(G.pieceH, 'in')} (files end in _row#-col#). Lay the pieces edge to edge, row 1 col 1 at top left, and tape the joins (or put them all on one sheet of transfer tape).` : null,
       `Style: ${c.layerMode === 'stacked' ? 'stacked (each layer overlaps the next)' : 'separate (no overlap)'}`,
       `Canvas color (not painted): ${c.canvasColor}`,
       ...S.palette.filter(p => p.skip).map(p => `Left as bare canvas: ${p.hex}`),
@@ -783,7 +804,8 @@
     if (!file || !file.type.startsWith('image/')) return;
     const img = new Image();
     img.onload = () => {
-      S.img = img; S.imgId++; S.crop = null; S.palette = []; S.pins = []; S.view = { type: 'preview' };
+      S.img = img; S.imgId++; S.palette = []; S.pins = []; S.view = { type: 'preview' };
+      S.crop = shapeCrop(+ctl().cropShape);
       for (const k in keys) delete keys[k];
       schedule(0);
     };
@@ -799,7 +821,8 @@
     const item = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/'));
     if (item) loadFile(item.getAsFile());
   });
-  $('resetCrop').addEventListener('click', () => { S.crop = null; schedule(0); });
+  $('resetCrop').addEventListener('click', () => { if (S.img) { S.crop = shapeCrop(+ctl().cropShape); schedule(0); } });
+  $('cropShape').addEventListener('change', () => { if (S.img) { S.crop = shapeCrop(+ctl().cropShape); if (S.view.type === 'photo') drawPhoto(); } });
 
   for (const el of document.querySelectorAll('#panel input, #panel select')) {
     if (el.closest('#layerList')) continue;

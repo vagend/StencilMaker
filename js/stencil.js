@@ -112,7 +112,7 @@ const Stencil = (() => {
   }
 
   // Connected pieces of stencil material (4-connected: pieces touching only at a corner
-  // fall apart when cut). The piece containing pixel 0 (the margin) is the main sheet.
+  // fall apart when cut).
   function findPieces(m, W, H) {
     const N = W * H, comp = new Int32Array(N).fill(-1), areas = [], st = new Int32Array(N);
     for (let s = 0; s < N; s++) {
@@ -129,7 +129,23 @@ const Stencil = (() => {
       }
       areas.push(cnt);
     }
-    return { comp, areas, main: comp[0] };
+    // Everything touching the sheet's edge counts as the main sheet: the border, or for a
+    // stencil cut in pieces, material held by the tape across the join.
+    const remap = Int32Array.from(areas, (_, i) => i);
+    let main = -1;
+    const edge = p => {
+      const c = comp[p];
+      if (c < 0) return;
+      const r = remap[c];
+      if (main < 0) main = r;
+      else if (r !== main) { for (let i = 0; i < remap.length; i++) if (remap[i] === r) remap[i] = main; }
+    };
+    for (let x = 0; x < W; x++) { edge(x); edge((H - 1) * W + x); }
+    for (let y = 0; y < H; y++) { edge(y * W); edge(y * W + W - 1); }
+    const merged = new Array(areas.length).fill(0);
+    for (let i = 0; i < areas.length; i++) merged[remap[i]] += areas[i];
+    for (let p = 0; p < N; p++) if (comp[p] >= 0) comp[p] = remap[comp[p]];
+    return { comp, areas: merged, main };
   }
 
   // Turns the pieces for which pred(id) is true into cut-out area.
