@@ -10,6 +10,7 @@
 <header class="top">
   <h1>Stencil Maker</h1>
   <label class="btn primary">Open photo<input type="file" id="file" accept="image/*" hidden></label>
+  <span class="urlbox"><input type="url" id="url" placeholder="…or paste a picture link"><button id="loadUrl" class="btn">Load</button></span>
   <button id="exportZip" class="btn" disabled>Export all stencils (ZIP)</button>
   <span id="status" class="status">Open a photo to start.</span>
 </header>
@@ -21,24 +22,27 @@
       <div class="row"><label for="contrast">Contrast</label><input type="range" id="contrast" min="-100" max="100" value="0"><output></output></div>
       <div class="row"><label for="saturation">Color strength</label><input type="range" id="saturation" min="0" max="200" value="100"><output></output></div>
       <div class="row"><label for="smoothing">Smoothing</label><input type="range" id="smoothing" min="0" max="6" step="0.5" value="1.5"><output></output></div>
-      <div class="row"><label for="cropShape">Crop shape</label>
-        <select id="cropShape">
-          <option value="free">Free</option>
-          <option value="1.5" selected>2 × 3 portrait (24 × 36)</option>
-          <option value="0.6667">3 × 2 landscape (36 × 24)</option>
-          <option value="1.3333">3 × 4 portrait</option>
-          <option value="0.75">4 × 3 landscape</option>
-          <option value="1.25">4 × 5 portrait</option>
-          <option value="1">Square</option>
-        </select></div>
       <div class="row"><button id="resetCrop" class="btn small">Reset crop</button></div>
-      <p class="hint">Smoothing keeps edges sharp and evens out flat areas. On the <b>Photo</b> tab, drag a box to crop.</p>
+      <p class="hint">Smoothing keeps edges sharp and evens out flat areas. On the <b>Photo</b> tab, move or resize the crop box to frame the picture.</p>
     </details>
 
     <details open>
       <summary>Size</summary>
       <div class="row"><label for="width">Width</label><input type="number" id="width" min="1" step="0.25" value="24"><select id="units"><option value="in">in</option><option value="cm">cm</option></select></div>
-      <div class="row"><label>Height</label><span id="heightOut">–</span></div>
+      <div class="row"><label for="height">Height</label><input type="number" id="height" min="1" step="0.25" value="36"><span class="unit" id="heightUnit">in</span></div>
+      <div class="row"><label for="preset">Size presets</label>
+        <select id="preset">
+          <option value="">Pick a size…</option>
+          <option value="24x36">24 × 36 in (2 × 3 ft)</option>
+          <option value="36x24">36 × 24 in (3 × 2 ft)</option>
+          <option value="18x24">18 × 24 in</option>
+          <option value="24x18">24 × 18 in</option>
+          <option value="16x20">16 × 20 in</option>
+          <option value="20x16">20 × 16 in</option>
+          <option value="12x12">12 × 12 in</option>
+          <option value="photo">Match the photo's shape</option>
+        </select></div>
+      <p class="hint">Any size works. Anything bigger than your mat is cut in pieces that butt together. The ◆ notches in the border show where pieces join: line up the halves.</p>
       <div class="row"><label for="mat">Cricut mat</label><select id="mat"><option value="12x12">12 × 12 in</option><option value="12x24" selected>12 × 24 in</option><option value="roll">Roll, no mat (Maker 3 / Explore 3)</option></select></div>
       <div class="row"><label for="margin">Border</label><input type="number" id="margin" min="0.25" step="0.25" value="1"><span class="unit">in</span></div>
       <p class="hint" id="tileInfo"></p>
@@ -53,6 +57,11 @@
           <option>7</option><option>8</option><option>9</option><option>10</option>
         </select></div>
       <div class="row" id="accuracyRow"><label for="accuracy">Color accuracy</label><input type="range" id="accuracy" min="1" max="5" value="3"><output></output></div>
+      <div class="row"><label for="colorStyle">Style</label>
+        <select id="colorStyle">
+          <option value="value" selected>Realistic: light → shadow</option>
+          <option value="color">Photo colors (pop art)</option>
+        </select></div>
       <div class="row"><label for="shading">Shading</label>
         <select id="shading">
           <option value="dots" selected>Dots (photo-like)</option>
@@ -61,8 +70,8 @@
       <div class="row" id="dotRow"><label for="dotSpacing">Dot spacing</label><input type="range" id="dotSpacing" min="3" max="15" step="0.5" value="6"><output></output></div>
       <p class="hint" id="dotHint"></p>
       <div class="row"><label>Must-have colors</label><div id="pins" class="pins"></div></div>
-      <p class="hint">On the <b>Photo</b> tab, click a color you want for sure (skin, eyes, a logo…). It gets its own layer, even with few layers.</p>
-      <div class="row"><label for="layerMode">Style</label>
+      <p class="hint">On the <b>Photo</b> tab, use <b>Pick must-have color</b> on a color you want for sure (skin, eyes, a logo…). It gets its own layer, even with few layers. Use <b>Mark important</b> to paint over the parts that matter most.</p>
+      <div class="row"><label for="layerMode">Layering</label>
         <select id="layerMode">
           <option value="stacked">Stacked (overlapping)</option>
           <option value="exact">Separate (no overlap)</option>
@@ -94,11 +103,19 @@
     <div id="stage">
       <canvas id="canvas" hidden></canvas>
       <div id="drop" class="drop">
-        <p><b>Drop a photo here</b>, paste one, or click <b>Open photo</b>.</p>
+        <p><b>Drop a photo here</b>, paste one, paste a picture link at the top, or click <b>Open photo</b>.</p>
         <p class="hint">Your photo stays on this computer. Nothing is uploaded.</p>
       </div>
     </div>
     <div id="viewBar">
+      <span id="photoTools" class="tools" hidden>
+        <button class="btn small" data-tool="crop">Crop</button>
+        <button class="btn small" data-tool="mark">Mark important</button>
+        <button class="btn small" data-tool="erase">Erase marks</button>
+        <button class="btn small" data-tool="color">Pick must-have color</button>
+        <label id="brushWrap" class="brush">Brush <input type="range" id="brushSize" min="5" max="120" value="40"></label>
+        <button id="clearMarks" class="btn small">Clear marks</button>
+      </span>
       <span id="viewHint"></span>
       <span class="spacer"></span>
       <button id="undo" class="btn small">Undo</button>

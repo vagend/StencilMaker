@@ -42,12 +42,14 @@ const Quant = (() => {
   }
 
   // Groups the pixels into color bins. Returns what the other functions need.
-  function makeBins(rgba, n) {
+  // imp (optional): 1 for pixels in important areas; those count `weight` times when
+  // picking colors and judging how well the colors match.
+  function makeBins(rgba, n, imp, weight = 1) {
     const NB = 32768, binOf = new Uint16Array(n), cnt = new Float64Array(NB), sum = new Float64Array(NB * 3);
     for (let i = 0; i < n; i++) {
-      const r = rgba[i * 4], g = rgba[i * 4 + 1], b = rgba[i * 4 + 2];
+      const r = rgba[i * 4], g = rgba[i * 4 + 1], b = rgba[i * 4 + 2], w = imp && imp[i] ? weight : 1;
       const bin = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
-      binOf[i] = bin; cnt[bin]++; sum[bin * 3] += r; sum[bin * 3 + 1] += g; sum[bin * 3 + 2] += b;
+      binOf[i] = bin; cnt[bin] += w; sum[bin * 3] += r * w; sum[bin * 3 + 1] += g * w; sum[bin * 3 + 2] += b * w;
     }
     const used = [];
     for (let b = 0; b < NB; b++) if (cnt[b] > 0) used.push(b);
@@ -140,11 +142,53 @@ const Quant = (() => {
     return { binLabel, colors, lightness, pinned, error: err / tot };
   }
 
+  // "Realistic" layers: splits the photo by brightness only (light → dark), the way a
+  // black-and-white photo carries a face. Brightness steps are placed where they best
+  // match the photo (1-D k-means on lightness); each layer's paint is the photo's average
+  // color at that brightness. Returns the same shape as cluster(); error is the average
+  // lightness difference.
+  function valueBands(bins, k) {
+    const { m, lab, rgb, count } = bins;
+    const hist = new Float64Array(101);
+    for (let j = 0; j < m; j++) hist[Math.max(0, Math.min(100, Math.round(lab[j * 3])))] += count[j];
+    let tot = 0;
+    for (let i = 0; i <= 100; i++) tot += hist[i];
+    // start at equal-count steps, then refine
+    const C = new Float64Array(k);
+    let acc = 0, c = 0;
+    for (let i = 0; i <= 100 && c < k; i++) { acc += hist[i]; while (c < k && acc >= tot * (c + 0.5) / k) C[c++] = i; }
+    for (; c < k; c++) C[c] = 100;
+    const near = L => { let b = 0, bd = Infinity; for (let i = 0; i < k; i++) { const d = Math.abs(L - C[i]); if (d < bd) { bd = d; b = i; } } return b; };
+    for (let it = 0; it < 60; it++) {
+      const s = new Float64Array(k), w = new Float64Array(k);
+      for (let i = 0; i <= 100; i++) if (hist[i]) { const b = near(i); s[b] += i * hist[i]; w[b] += hist[i]; }
+      let moved = 0;
+      for (let i = 0; i < k; i++) if (w[i]) { const v = s[i] / w[i]; moved += Math.abs(v - C[i]); C[i] = v; }
+      if (moved < 0.01) break;
+    }
+    const binLabel = new Uint8Array(m), sums = new Float64Array(k * 4);
+    let err = 0;
+    for (let j = 0; j < m; j++) {
+      const b = near(lab[j * 3]), w = count[j];
+      binLabel[j] = b;
+      sums[b * 4] += rgb[j * 3] * w; sums[b * 4 + 1] += rgb[j * 3 + 1] * w; sums[b * 4 + 2] += rgb[j * 3 + 2] * w; sums[b * 4 + 3] += w;
+      err += Math.abs(lab[j * 3] - C[b]) * w;
+    }
+    const colors = [], lightness = [], pinned = [];
+    for (let i = 0; i < k; i++) {
+      const w = Math.max(1e-9, sums[i * 4 + 3]);
+      colors.push([sums[i * 4] / w, sums[i * 4 + 1] / w, sums[i * 4 + 2] / w].map(Math.round));
+      lightness.push(C[i]); pinned.push(false);
+    }
+    return { binLabel, colors, lightness, pinned, error: err / tot };
+  }
+
   // Assigns every bin to the best of a list of target colors (given as Lab triples).
   // penalty (optional): extra cost per target, in ΔE units, added to its color difference.
   // Returns { binLabel, error }.
-  function assign(bins, targets, penalty) {
-    const { m, lab, count } = bins, k = targets.length, C = new Float32Array(k * 3);
+  // hueWeight (optional, default 1): below 1, brightness matters more than hue.
+  function assign(bins, targets, penalty, hueWeight = 1) {
+    const { m, lab, count } = bins, k = targets.length, C = new Float32Array(k * 3), hw = hueWeight * hueWeight;
     targets.forEach((t, i) => { C[i * 3] = t[0]; C[i * 3 + 1] = t[1]; C[i * 3 + 2] = t[2]; });
     const pen = penalty || new Float32Array(k);
     const binLabel = new Uint8Array(m);
@@ -152,7 +196,8 @@ const Quant = (() => {
     for (let j = 0; j < m; j++) {
       let best = 0, bs = Infinity, be = 0;
       for (let c = 0; c < k; c++) {
-        const e = Math.sqrt(dist2(lab, j * 3, C, c)), sc = e + pen[c];
+        const dl = (lab[j * 3] - C[c * 3]) * LW, da = lab[j * 3 + 1] - C[c * 3 + 1], db = lab[j * 3 + 2] - C[c * 3 + 2];
+        const e = Math.sqrt(dl * dl + hw * (da * da + db * db)), sc = e + pen[c];
         if (sc < bs) { bs = sc; best = c; be = e; }
       }
       binLabel[j] = best;
@@ -168,5 +213,5 @@ const Quant = (() => {
     return out;
   }
 
-  return { makeBins, cluster, assign, toPixels, rgbToLab, rgbToLin, linToLab };
+  return { makeBins, cluster, valueBands, assign, toPixels, rgbToLab, rgbToLin, linToLab };
 })();

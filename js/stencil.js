@@ -82,7 +82,8 @@ const Stencil = (() => {
 
   // Color areas smaller than minArea pixels are given the color of the neighbor they touch most.
   // minArea: one number, or an array with a minimum per label.
-  function mergeSmall(L, W, H, minArea, K) {
+  // keep (optional): areas touching a keep pixel only need a quarter of the minimum size.
+  function mergeSmall(L, W, H, minArea, K, keep) {
     const N = W * H, seen = new Uint8Array(N), q = new Int32Array(N), nb = new Int32Array(Math.max(K, 256));
     for (let s = 0; s < N; s++) {
       if (seen[s]) continue;
@@ -96,7 +97,9 @@ const Stencil = (() => {
         if (p >= W && !seen[p - W] && L[p - W] === lab) { seen[p - W] = 1; q[qt++] = p - W; }
         if (p < N - W && !seen[p + W] && L[p + W] === lab) { seen[p + W] = 1; q[qt++] = p + W; }
       }
-      if (qt >= (typeof minArea === 'number' ? minArea : minArea[lab])) continue;
+      let need = typeof minArea === 'number' ? minArea : minArea[lab];
+      if (keep) { for (let i = 0; i < qt; i++) if (keep[q[i]]) { need = need / 4; break; } }
+      if (qt >= need) continue;
       nb.fill(0);
       for (let i = 0; i < qt; i++) {
         const p = q[i], x = p % W;

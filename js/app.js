@@ -18,7 +18,11 @@
     view: { type: 'photo' },
     palette: [], // in paint order: { id, rgb, hex, origRgb, skip, pinned, actions: [] }
     pins: [],    // must-have colors: { u, v } spot in the photo (0..1), rgb filled in when sampled
+    tool: 'crop', // Photo tab tool: crop | mark | erase | color
+    mark: null,  // canvas (photo display size): painted "important" areas
+    markVersion: 0,
   };
+  let imp = null; // important areas in working pixels (1 = important), or null if none
   let G = null, prep = null, bins = null, quant = null, V = null, solid = null, layers = [];
   const keys = {};
 
@@ -34,21 +38,23 @@
       brightness: +$('brightness').value, contrast: +$('contrast').value,
       saturation: +$('saturation').value, smoothing: +$('smoothing').value,
       width: Math.max(0.5, +$('width').value || 1), units: $('units').value,
-      mat: $('mat').value, cropShape: $('cropShape').value, margin: Math.max(0.1, +$('margin').value || 1),
-      nColors: $('nColors').value, accuracy: +$('accuracy').value,
+      height: Math.max(0.5, +$('height').value || 1),
+      mat: $('mat').value, margin: Math.max(0.1, +$('margin').value || 1),
+      nColors: $('nColors').value, accuracy: +$('accuracy').value, colorStyle: $('colorStyle').value,
       shading: $('shading').value, dotSpacing: +$('dotSpacing').value,
       layerMode: $('layerMode').value,
       canvasColor: $('canvasColor').value,
       minDetail: +$('minDetail').value, bridgeWidth: +$('bridgeWidth').value,
       bridgeMode: $('bridgeMode').value, extraBridges: $('extraBridges').checked,
       smoothCurves: +$('smoothCurves').value,
+      get cropShape() { return String(this.height / this.width); }, // picture shape: height / width
     };
   }
 
   // ---------- geometry & sheets ----------
   function geometry(c) {
     const cr = S.crop || { x: 0, y: 0, w: S.img.naturalWidth, h: S.img.naturalHeight };
-    const wMM = Math.max(20, toMM(c.width, c.units)), hMM = wMM * (+c.cropShape > 0 ? +c.cropShape : cr.h / cr.w);
+    const wMM = Math.max(20, toMM(c.width, c.units)), hMM = wMM * (+c.cropShape);
     const ppm = clamp(2000 / Math.max(wMM, hMM), 1.5, 8); // working pixels per mm
     const W = Math.max(16, Math.round(wMM * ppm)), H = Math.max(16, Math.round(hMM * ppm));
     const marginMM = Math.max(5, toMM(c.margin, c.units)), mp = Math.round(marginMM * ppm);
@@ -71,7 +77,10 @@
         tiles.push({ r, c: k, sx0, sx1, sy0, sy1, x0, x1, y0, y1, ox: x0 + mp - sx0, oy: y0 + mp - sy0 });
       }
     }
-    return { wMM, hMM, ppm, W, H, marginMM, mp, SWt, SHt, cols: best.cols, rows: best.rows, tiles, badMargin, mat,
+    const joinX = [], joinY = [];
+    for (let k = 1; k < best.cols; k++) joinX.push(Math.round(k * SWt / best.cols));
+    for (let r = 1; r < best.rows; r++) joinY.push(Math.round(r * SHt / best.rows));
+    return { joinX, joinY, wMM, hMM, ppm, W, H, marginMM, mp, SWt, SHt, cols: best.cols, rows: best.rows, tiles, badMargin, mat,
       pieceW: sheetW / best.cols, pieceH: sheetH / best.rows };
   }
 
@@ -93,8 +102,31 @@
       d[i] = cf * (r - 128) + 128 + B; d[i + 1] = cf * (g - 128) + 128 + B; d[i + 2] = cf * (b - 128) + 128 + B;
     }
     const rad = Math.round(c.smoothing * 0.35 * G.ppm);
-    if (rad > 0) Filters.kuwahara(d, G.W, G.H, rad);
+    if (rad > 0) {
+      // Important areas get half the smoothing, so they keep more detail.
+      const fine = imp ? new Uint8ClampedArray(d) : null;
+      Filters.kuwahara(d, G.W, G.H, rad);
+      if (fine) {
+        Filters.kuwahara(fine, G.W, G.H, Math.floor(rad / 2));
+        for (let i = 0; i < imp.length; i++) if (imp[i]) { d[i * 4] = fine[i * 4]; d[i * 4 + 1] = fine[i * 4 + 1]; d[i * 4 + 2] = fine[i * 4 + 2]; }
+      }
+    }
     return d;
+  }
+
+  // Important areas (painted on the Photo tab) in working pixels, or null if none.
+  function importantMask() {
+    if (!S.mark || !S.markVersion) return null;
+    const cr = S.crop || { x: 0, y: 0, w: S.img.naturalWidth, h: S.img.naturalHeight };
+    const sc = S.mark.width / S.img.naturalWidth;
+    const cv = document.createElement('canvas');
+    cv.width = G.W; cv.height = G.H;
+    const x = cv.getContext('2d', { willReadFrequently: true });
+    x.drawImage(S.mark, cr.x * sc, cr.y * sc, cr.w * sc, cr.h * sc, 0, 0, G.W, G.H);
+    const a = x.getImageData(0, 0, G.W, G.H).data, m = new Uint8Array(G.W * G.H);
+    let any = 0;
+    for (let i = 0; i < m.length; i++) if (a[i * 4 + 3] > 64) { m[i] = 1; any++; }
+    return any ? m : null;
   }
 
   // ---------- colors ----------
@@ -160,11 +192,27 @@
 
   const DOT_HUE_PENALTY = 0.6, DOT_BASE_PENALTY = 1.5; // in ΔE; see virtualColors
   const penalties = list => Float32Array.from(list, v => v.pen || 0);
-  const ACCURACY = [15, 12, 10, 8, 6.5]; // average color difference (ΔE) allowed, rough → very high
+  const ACCURACY = [15, 12, 10, 8, 6.5];
+  const IMPORTANT_WEIGHT = 8; // an important pixel counts like 8 ordinary ones when picking colors // average color difference (ΔE) allowed, rough → very high
 
   // Picks the paint colors. With "Auto" it tries 2, 3, 4… layers and keeps the first count
   // that matches the photo well enough (counting what dot shading adds).
+  const VALUE_ACCURACY = [7, 5.5, 4.2, 3.3, 2.6]; // average brightness difference allowed (realistic style)
   function chooseColors(c, pins) {
+    if (c.colorStyle === 'value') {
+      // Realistic: brightness steps. Must-have colors don't apply here.
+      if (c.nColors !== 'auto') return Quant.valueBands(bins, +c.nColors);
+      S.autoTrace = [];
+      let q = null, prev = null;
+      for (let k = 2; k <= 10; k++) {
+        q = Quant.valueBands(bins, k);
+        S.autoTrace.push([k, +q.error.toFixed(2)]);
+        if (q.error <= VALUE_ACCURACY[c.accuracy - 1]) break;
+        if (prev && prev.error - q.error < 0.04 * prev.error) { q = prev; break; }
+        prev = q;
+      }
+      return q;
+    }
     if (c.nColors !== 'auto') return Quant.cluster(bins, Math.max(+c.nColors, pins.length), pins);
     const levels = dotLevels(c), target = ACCURACY[c.accuracy - 1];
     S.autoTrace = [];
@@ -236,10 +284,11 @@
   function cleanLabels(L0, minPx, list, spacingPx) {
     const K = list.length, r = minPx >= 5 ? 2 : 1;
     const L = Stencil.modeFilter(L0, G.W, G.H, r, K);
+    if (imp) for (let i = 0; i < L.length; i++) if (imp[i]) L[i] = L0[i]; // no speckle filter on important areas
     const solidMin = Math.max(4, Math.round(minPx * minPx * 1.5)), dotMin = Math.round((2 * spacingPx) ** 2);
     const minArea = Int32Array.from(list, v => (v.b < 0 ? solidMin : Math.max(solidMin, dotMin)));
-    Stencil.mergeSmall(L, G.W, G.H, minArea, K);
-    Stencil.mergeSmall(L, G.W, G.H, minArea, K);
+    Stencil.mergeSmall(L, G.W, G.H, minArea, K, imp);
+    Stencil.mergeSmall(L, G.W, G.H, minArea, K, imp);
     return L;
   }
 
@@ -288,6 +337,7 @@
     const s = new Uint8Array(SW * SH);
     for (let y = 0; y < th; y++) s.set(m.subarray((t.y0 + y) * G.W + t.x0, (t.y0 + y) * G.W + t.x1), (y + oy) * SW + ox);
     addRegMarks(s, SW, SH, t, minPx);
+    addJoinMarks(s, SW, SH, t);
     let cov = null;
     if (cover) {
       cov = new Uint8Array(SW * SH);
@@ -320,6 +370,22 @@
   // "+" shaped registration holes in the border, outside the four corners of the picture.
   // Same spot on every layer: spray or pencil through them on layer 1, line the others up.
   // When a layer is cut in pieces, each mark is on the piece that holds that corner.
+  // Diamond notches in the border, centered on each join between pieces. Each piece gets
+  // half a diamond, so the pieces line up when the halves make a whole diamond.
+  function addJoinMarks(s, SW, SH, t) {
+    const mp = G.mp, a = Math.min(mp * 0.3, 5 * G.ppm), marks = [];
+    for (const x of G.joinX) marks.push([x, mp / 2], [x, G.SHt - mp / 2]);
+    for (const y of G.joinY) marks.push([mp / 2, y], [G.SWt - mp / 2, y]);
+    for (const [gx, gy] of marks) {
+      const cx = gx - t.sx0, cy = gy - t.sy0;
+      for (let y = Math.max(0, Math.floor(cy - a)); y <= Math.min(SH - 1, Math.ceil(cy + a)); y++) {
+        for (let x = Math.max(0, Math.floor(cx - a)); x <= Math.min(SW - 1, Math.ceil(cx + a)); x++) {
+          if (Math.abs(x + 0.5 - cx) + Math.abs(y + 0.5 - cy) <= a) s[y * SW + x] = 1;
+        }
+      }
+    }
+  }
+
   function addRegMarks(s, SW, SH, t, minPx) {
     const mp = G.mp, arm = Math.min(mp * 0.3, 6 * G.ppm), hw = Math.max(0.6 * G.ppm, minPx / 2, 1);
     for (const gx of [mp / 2, G.SWt - mp / 2]) {
@@ -350,17 +416,23 @@
     try {
       const c = ctl();
       G = geometry(c);
-      const kPrep = JSON.stringify([S.imgId, S.crop, G.W, G.H, c.brightness, c.contrast, c.saturation, c.smoothing]);
-      if (kPrep !== keys.prep) { prep = prepare(c); bins = Quant.makeBins(prep, G.W * G.H); keys.prep = kPrep; keys.quant = null; }
+      const kPrep = JSON.stringify([S.imgId, S.crop, G.W, G.H, c.brightness, c.contrast, c.saturation, c.smoothing, S.markVersion]);
+      if (kPrep !== keys.prep) {
+        imp = importantMask();
+        prep = prepare(c);
+        bins = Quant.makeBins(prep, G.W * G.H, imp, IMPORTANT_WEIGHT);
+        keys.prep = kPrep; keys.quant = null;
+      }
       const pins = pinColors(), levels = dotLevels(c);
-      const kQuant = JSON.stringify([kPrep, c.nColors, pins, c.nColors === 'auto' ? [c.accuracy, levels] : 0]);
+      const kQuant = JSON.stringify([kPrep, c.nColors, c.colorStyle, pins, c.nColors === 'auto' ? [c.accuracy, levels] : 0]);
       if (kQuant !== keys.quant) { quant = chooseColors(c, pins); updatePalette(quant); keys.quant = kQuant; keys.assign = null; }
       const kAssign = JSON.stringify([kQuant, levels, levels.length ? [S.palette.map(p => [p.id, p.skip, p.rgb]), c.canvasColor] : 0]);
       if (kAssign !== keys.assign) {
         if (levels.length) {
           const canvasRgb = rgbOf(c.canvasColor);
           V = virtualColors(c, levels, S.palette, p => (p.skip ? canvasRgb : p.rgb));
-          V.labels = Quant.toPixels(bins, Quant.assign(bins, V.map(v => v.lab), penalties(V)).binLabel);
+          // Realistic style: match brightness first, hue only a little.
+          V.labels = Quant.toPixels(bins, Quant.assign(bins, V.map(v => v.lab), penalties(V), c.colorStyle === 'value' ? 0.35 : 1).binLabel);
         } else {
           V = quant.colors.map((_, id) => ({ a: id, b: -1, t: 0 }));
           V.labels = Quant.toPixels(bins, quant.binLabel);
@@ -406,8 +478,8 @@
     if (S.view.type === 'photo') drawPhoto();
     else if (S.view.type === 'preview') drawPreview();
     else drawLayer(layers.find(l => l.p.id === S.view.id));
+    updateViewBar(); // first: the bar's height decides how much room the picture has
     fitCanvas();
-    updateViewBar();
   }
 
   function fitCanvas() {
@@ -424,17 +496,33 @@
     S.photoScale = sc;
     setSize(Math.round(iw * sc), Math.round(ih * sc));
     ctx.drawImage(S.img, 0, 0, canvas.width, canvas.height);
-    const r = dragRect || (S.crop && { x: S.crop.x * sc, y: S.crop.y * sc, w: S.crop.w * sc, h: S.crop.h * sc });
+    if (S.mark && S.markVersion) { ctx.save(); ctx.globalAlpha = 0.45; ctx.drawImage(S.mark, 0, 0, canvas.width, canvas.height); ctx.restore(); }
+    const r = dragRect || cropRect();
     if (r) {
       ctx.save();
-      ctx.fillStyle = 'rgba(0,0,0,.55)';
+      ctx.fillStyle = 'rgba(0,0,0,.65)';
       ctx.beginPath(); ctx.rect(0, 0, canvas.width, canvas.height); ctx.rect(r.x, r.y, r.w, r.h); ctx.fill('evenodd');
       ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(1, canvas.width / 600); ctx.setLineDash([8, 6]);
       ctx.strokeRect(r.x, r.y, r.w, r.h);
+      if (S.tool === 'crop') {
+        const hs = handleSize();
+        ctx.setLineDash([]); ctx.fillStyle = '#fff'; ctx.strokeStyle = '#000'; ctx.lineWidth = hs / 6;
+        for (const [hx, hy] of [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]]) {
+          ctx.fillRect(hx - hs / 2, hy - hs / 2, hs, hs); ctx.strokeRect(hx - hs / 2, hy - hs / 2, hs, hs);
+        }
+      }
       ctx.restore();
     }
     drawPins();
   }
+
+  // Crop box in Photo-tab canvas pixels (the whole photo if there is no crop).
+  function cropRect() {
+    const sc = S.photoScale, c = S.crop || { x: 0, y: 0, w: S.img.naturalWidth, h: S.img.naturalHeight };
+    return { x: c.x * sc, y: c.y * sc, w: c.w * sc, h: c.h * sc };
+  }
+  const cssToCanvas = () => canvas.width / canvas.getBoundingClientRect().width;
+  const handleSize = () => 12 * cssToCanvas();
 
   // Largest centered crop with the chosen shape (height / width), or null for the whole photo.
   function shapeCrop(ratio) {
@@ -560,8 +648,8 @@
     $('modeHint').textContent = c.layerMode === 'stacked'
       ? 'Each stencil also opens the areas of the darker colors that come after it, so layers overlap and small misalignments don\'t leave gaps. Best for spray paint.'
       : 'Each stencil only opens its own color. Fewer overspray layers, but you must line them up exactly.';
-    if (!G) { $('heightOut').textContent = '–'; $('tileInfo').textContent = ''; return; }
-    $('heightOut').textContent = fmtLen(G.hMM, c.units);
+    $('heightUnit').textContent = c.units;
+    if (!G) { $('tileInfo').textContent = ''; return; }
     const full = `${fmtLen(G.wMM + 2 * G.marginMM, c.units)} × ${fmtLen(G.hMM + 2 * G.marginMM, c.units)}`;
     let t = `Each stencil: ${full} (picture + border). `;
     if (G.tiles.length === 1) t += `Fits one ${G.mat.name}.`;
@@ -649,8 +737,17 @@
   function updateViewBar() {
     const v = S.view, isLayer = v.type === 'layer';
     $('undo').hidden = $('clearEdits').hidden = $('downloadLayer').hidden = !isLayer;
+    $('photoTools').hidden = v.type !== 'photo';
+    for (const b of document.querySelectorAll('#photoTools [data-tool]')) b.classList.toggle('active', b.dataset.tool === S.tool);
+    $('brushWrap').hidden = S.tool !== 'mark' && S.tool !== 'erase';
+    $('clearMarks').disabled = !S.markVersion;
     let h = '';
-    if (v.type === 'photo') h = 'Click a color that must get its own layer (a must-have color). Drag a box to crop.';
+    if (v.type === 'photo') h = {
+      crop: 'Drag inside the box to move it, drag a corner to resize it, or drag outside it to draw a new one.',
+      mark: 'Paint over the parts that matter most (face, hands, guitar). They get priority for colors and keep more detail.',
+      erase: 'Paint to remove important-area marks.',
+      color: 'Click a color that must get its own layer.',
+    }[S.tool];
     else if (v.type === 'preview') h = 'What the painted canvas will look like, including bridge gaps. Click a color to open its stencil.';
     else {
       const ly = layers.find(l => l.p.id === v.id);
@@ -670,33 +767,84 @@
     const r = canvas.getBoundingClientRect();
     return { x: (e.clientX - r.left) / r.width * canvas.width, y: (e.clientY - r.top) / r.height * canvas.height };
   };
+  // Photo tab: what a drag does depends on the tool and, for crop, where it starts.
+  function photoDragStart(p) {
+    if (S.tool === 'mark' || S.tool === 'erase') { paintMark(p, p); return 'paint'; }
+    if (S.tool !== 'crop') return 'click';
+    const r = cropRect(), hs = handleSize() * 1.2;
+    const corners = [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]];
+    for (let i = 0; i < 4; i++) {
+      if (Math.abs(p.x - corners[i][0]) < hs && Math.abs(p.y - corners[i][1]) < hs) {
+        const o = corners[3 - i];
+        drag.x0 = o[0]; drag.y0 = o[1]; // resize from the opposite corner
+        return 'resize';
+      }
+    }
+    if (S.crop && p.x > r.x && p.x < r.x + r.w && p.y > r.y && p.y < r.y + r.h) { drag.box = r; return 'move'; }
+    return 'new';
+  }
+  function movedBox(d) {
+    const r = d.box;
+    return {
+      x: clamp(r.x + d.x1 - d.sx, 0, canvas.width - r.w), y: clamp(r.y + d.y1 - d.sy, 0, canvas.height - r.h), w: r.w, h: r.h,
+    };
+  }
+  function paintMark(a, b) {
+    const m = S.mark.getContext('2d'), sc = S.mark.width / canvas.width;
+    m.save();
+    m.globalCompositeOperation = S.tool === 'erase' ? 'destination-out' : 'source-over';
+    m.strokeStyle = 'rgb(255,40,90)'; m.lineCap = 'round';
+    m.lineWidth = +$('brushSize').value * cssToCanvas() * sc;
+    m.beginPath(); m.moveTo(a.x * sc, a.y * sc); m.lineTo(b.x * sc + 0.01, b.y * sc); m.stroke();
+    m.restore();
+  }
+
   canvas.addEventListener('pointerdown', e => {
     if (!S.img) return;
     const p = toCanvas(e);
-    drag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, cx: e.clientX, cy: e.clientY };
+    drag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, sx: p.x, sy: p.y, cx: e.clientX, cy: e.clientY };
+    if (S.view.type === 'photo') drag.mode = photoDragStart(p);
     canvas.setPointerCapture(e.pointerId);
+    if (drag.mode === 'paint') drawPhoto();
   });
   canvas.addEventListener('pointermove', e => {
-    if (!drag) return;
+    if (!drag) {
+      if (S.view.type === 'photo' && S.tool === 'crop' && S.img) {
+        const p = toCanvas(e), r = cropRect(), hs = handleSize() * 1.2;
+        const nearCorner = [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]].some(c => Math.abs(p.x - c[0]) < hs && Math.abs(p.y - c[1]) < hs);
+        const inside = S.crop && p.x > r.x && p.x < r.x + r.w && p.y > r.y && p.y < r.y + r.h;
+        canvas.style.cursor = nearCorner ? 'nwse-resize' : inside ? 'move' : 'crosshair';
+      }
+      return;
+    }
     const p = toCanvas(e);
+    const prev = { x: drag.x1, y: drag.y1 };
     drag.x1 = clamp(p.x, 0, canvas.width); drag.y1 = clamp(p.y, 0, canvas.height);
     if (S.view.type === 'photo') {
-      drawPhoto(shapeDrag(drag));
+      if (drag.mode === 'paint') { paintMark(prev, { x: drag.x1, y: drag.y1 }); S.markVersion = S.markVersion || 1; drawPhoto(); }
+      else if (drag.mode === 'move') drawPhoto(movedBox(drag));
+      else if (drag.mode === 'new' || drag.mode === 'resize') drawPhoto(shapeDrag(drag));
     } else if (S.view.type === 'layer') {
       drawLayer(layers.find(l => l.p.id === S.view.id), drag);
     }
   });
+  // Never let the browser's own drag-and-drop take over a drag on the picture.
+  canvas.addEventListener('dragstart', e => e.preventDefault());
+  canvas.addEventListener('pointercancel', () => { if (drag && drag.mode === 'paint') { S.markVersion++; schedule(0); } drag = null; if (S.img) render(); });
   canvas.addEventListener('pointerup', e => {
     if (!drag) return;
     const d = drag; drag = null;
     const moved = Math.hypot(e.clientX - d.cx, e.clientY - d.cy) > 5;
     const v = S.view;
     if (v.type === 'photo') {
-      if (!moved) { addPin(d.x0 / S.photoScale, d.y0 / S.photoScale); return; }
       const sc = S.photoScale;
-      const r = shapeDrag(d), x = r.x / sc, y = r.y / sc, w = r.w / sc, h = r.h / sc;
+      if (d.mode === 'paint') { S.markVersion++; drawPhoto(); updateViewBar(); schedule(0); return; }
+      if (d.mode === 'click') { if (!moved) addPin(d.x0 / sc, d.y0 / sc); return; }
+      if (!moved) { drawPhoto(); return; }
+      const r = d.mode === 'move' ? movedBox(d) : shapeDrag(d);
+      const w = r.w / sc, h = r.h / sc;
       if (w < 20 || h < 20) { drawPhoto(); return; }
-      S.crop = { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
+      S.crop = { x: Math.round(r.x / sc), y: Math.round(r.y / sc), w: Math.round(w), h: Math.round(h) };
       drawPhoto();
       schedule(0);
     } else if (v.type === 'preview') {
@@ -748,7 +896,7 @@
       'STENCIL MAKER: PAINT GUIDE', '',
       `Picture size: ${fmtLen(G.wMM, 'in')} x ${fmtLen(G.hMM, 'in')} (${fmtLen(G.wMM, 'cm')} x ${fmtLen(G.hMM, 'cm')})`,
       `Stencil size: ${fmtLen(sw, 'in')} x ${fmtLen(sh, 'in')} (picture + border), cut on a ${G.mat.name}`,
-      G.tiles.length > 1 ? `Each stencil is cut in ${G.cols} x ${G.rows} pieces of about ${fmtLen(G.pieceW, 'in')} x ${fmtLen(G.pieceH, 'in')} (files end in _row#-col#). Lay the pieces edge to edge, row 1 col 1 at top left, and tape the joins (or put them all on one sheet of transfer tape).` : null,
+      G.tiles.length > 1 ? `Each stencil is cut in ${G.cols} x ${G.rows} pieces of about ${fmtLen(G.pieceW, 'in')} x ${fmtLen(G.pieceH, 'in')} (files end in _row#-col#). Lay the pieces edge to edge, row 1 col 1 at top left: the half-diamond notches in the border meet to make whole diamonds when two pieces line up. Tape the joins (or put them all on one sheet of transfer tape).` : null,
       `Style: ${c.layerMode === 'stacked' ? 'stacked (each layer overlaps the next)' : 'separate (no overlap)'}`,
       `Canvas color (not painted): ${c.canvasColor}`,
       ...S.palette.filter(p => p.skip).map(p => `Left as bare canvas: ${p.hex}`),
@@ -800,29 +948,90 @@
   document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.target.matches('input[type=number]')) { e.preventDefault(); undo(); } });
 
   // ---------- loading ----------
-  function loadFile(file) {
-    if (!file || !file.type.startsWith('image/')) return;
+  function loadImage(src, fromUrl) {
     const img = new Image();
+    if (fromUrl) img.crossOrigin = 'anonymous'; // needed so the page may read the pixels
     img.onload = () => {
-      S.img = img; S.imgId++; S.palette = []; S.pins = []; S.view = { type: 'preview' };
+      S.img = img; S.imgId++; S.palette = []; S.pins = []; S.view = { type: 'photo' };
+      const sc = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+      S.mark = document.createElement('canvas');
+      S.mark.width = Math.round(img.naturalWidth * sc); S.mark.height = Math.round(img.naturalHeight * sc);
+      S.markVersion = 0; S.tool = 'crop';
       S.crop = shapeCrop(+ctl().cropShape);
       for (const k in keys) delete keys[k];
       schedule(0);
     };
-    img.onerror = () => setStatus('Could not open that image. Try a JPG or PNG.');
-    img.src = URL.createObjectURL(file);
+    img.onerror = () => setStatus(fromUrl
+      ? "Couldn't load that link. It must link straight to an image, and some sites don't let other pages use their pictures. Instead, right-click the picture → Copy image, then press Ctrl+V (Cmd+V on Mac) here, or save it and use Open photo."
+      : 'Could not open that image. Try a JPG or PNG.');
+    img.src = src;
   }
+  function loadFile(file) {
+    if (!file || !file.type.startsWith('image/')) return;
+    loadImage(URL.createObjectURL(file), false);
+  }
+  function loadUrl(url) {
+    url = (url || '').trim();
+    if (!/^https?:\/\//i.test(url) && !/^data:image\//i.test(url)) { setStatus('Paste a link that starts with http:// or https://'); return; }
+    setStatus('Loading picture…');
+    loadImage(url, true);
+  }
+  $('loadUrl').addEventListener('click', () => loadUrl($('url').value));
+  $('url').addEventListener('keydown', e => { if (e.key === 'Enter') loadUrl($('url').value); });
   $('file').addEventListener('change', e => loadFile(e.target.files[0]));
   const stage = $('stage');
   stage.addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('over'); });
   stage.addEventListener('dragleave', () => $('drop').classList.remove('over'));
-  stage.addEventListener('drop', e => { e.preventDefault(); $('drop').classList.remove('over'); loadFile(e.dataTransfer.files[0]); });
+  stage.addEventListener('drop', e => {
+    e.preventDefault(); $('drop').classList.remove('over');
+    if (e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]);
+    else {
+      const u = (e.dataTransfer.getData('text/uri-list').split('\n')[0] || e.dataTransfer.getData('text/plain') || '').trim();
+      if (/^https?:\/\//i.test(u)) loadUrl(u); // a picture dragged from another browser tab
+    }
+  });
   document.addEventListener('paste', e => {
+    if (e.target.matches && e.target.matches('input')) return;
     const item = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/'));
     if (item) loadFile(item.getAsFile());
+    else { const t = e.clipboardData?.getData('text') || ''; if (/^https?:\/\/\S+$/i.test(t.trim())) loadUrl(t); }
+  });
+  for (const b of document.querySelectorAll('#photoTools [data-tool]')) {
+    b.addEventListener('click', () => { S.tool = b.dataset.tool; canvas.style.cursor = 'crosshair'; if (S.img && S.view.type === 'photo') drawPhoto(); updateViewBar(); });
+  }
+  $('clearMarks').addEventListener('click', () => {
+    if (!S.mark) return;
+    S.mark.getContext('2d').clearRect(0, 0, S.mark.width, S.mark.height);
+    S.markVersion = 0; drawPhoto(); updateViewBar(); schedule(0);
   });
   $('resetCrop').addEventListener('click', () => { if (S.img) { S.crop = shapeCrop(+ctl().cropShape); schedule(0); } });
-  $('cropShape').addEventListener('change', () => { if (S.img) { S.crop = shapeCrop(+ctl().cropShape); if (S.view.type === 'photo') drawPhoto(); } });
+  // A new width × height shape: keep the crop box centered where it was, at the new shape.
+  function refitCrop() {
+    if (!S.img) return;
+    const ratio = +ctl().cropShape, iw = S.img.naturalWidth, ih = S.img.naturalHeight;
+    const c = S.crop || { x: 0, y: 0, w: iw, h: ih }, cx = c.x + c.w / 2, cy = c.y + c.h / 2;
+    let w = Math.sqrt(c.w * c.h / ratio), h = w * ratio;
+    const k = Math.min(1, iw / w, ih / h);
+    w *= k; h *= k;
+    S.crop = { x: Math.round(clamp(cx - w / 2, 0, iw - w)), y: Math.round(clamp(cy - h / 2, 0, ih - h)), w: Math.round(w), h: Math.round(h) };
+    if (S.view.type === 'photo') drawPhoto();
+  }
+  for (const id of ['width', 'height']) $(id).addEventListener('change', () => { $('preset').value = ''; refitCrop(); schedule(0); });
+  $('preset').addEventListener('change', e => {
+    const v = e.target.value, u = ctl().units, f = u === 'cm' ? 2.54 : 1;
+    if (!v) return;
+    if (v === 'photo') {
+      if (!S.img) return;
+      $('height').value = +(+$('width').value * S.img.naturalHeight / S.img.naturalWidth).toFixed(2);
+      S.crop = null;
+      if (S.view.type === 'photo') drawPhoto();
+    } else {
+      const [w, h] = v.split('x').map(Number);
+      $('width').value = +(w * f).toFixed(2); $('height').value = +(h * f).toFixed(2);
+      refitCrop();
+    }
+    updateSideInfo(); schedule(0);
+  });
 
   for (const el of document.querySelectorAll('#panel input, #panel select')) {
     if (el.closest('#layerList')) continue;
@@ -836,6 +1045,7 @@
   $('units').addEventListener('change', e => {
     const u = e.target.value, f = u === 'cm' ? 2.54 : 1 / 2.54;
     $('width').value = +(+$('width').value * f).toFixed(2);
+    $('height').value = +(+$('height').value * f).toFixed(2);
     $('margin').value = +(+$('margin').value * f).toFixed(2);
     updateSideInfo(); schedule();
   });

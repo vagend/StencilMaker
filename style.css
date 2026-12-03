@@ -73,3 +73,13 @@ input[type=color] { padding: 0; width: 40px; height: 26px; }
 .pin button { border: none; background: none; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0 2px; line-height: 1; }
 .pin button:hover { color: var(--text); }
 .row select { flex: 1; min-width: 0; max-width: 100%; }
+
+.urlbox { display: inline-flex; gap: 4px; }
+.urlbox input { width: 240px; padding: 6px 8px; }
+#viewBar { flex-wrap: wrap; }
+.tools { display: inline-flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.tools .btn.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.brush { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }
+.brush input { width: 90px; }
+#stage, #canvas { user-select: none; -webkit-user-select: none; }
+[hidden] { display: none !important; }
