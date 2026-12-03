@@ -22,6 +22,7 @@
     mark: null,  // canvas (photo display size): painted "important" areas
     markVersion: 0,
   };
+  let outside = null; // working pixels the photo doesn't cover (bare canvas), or null
   let imp = null; // important areas in working pixels (1 = important), or null if none
   let G = null, prep = null, bins = null, quant = null, V = null, solid = null, layers = [];
   const keys = {};
@@ -53,7 +54,7 @@
 
   // ---------- geometry & sheets ----------
   function geometry(c) {
-    const cr = S.crop || { x: 0, y: 0, w: S.img.naturalWidth, h: S.img.naturalHeight };
+    const cr = S.crop;
     const wMM = Math.max(20, toMM(c.width, c.units)), hMM = wMM * (+c.cropShape);
     const ppm = clamp(2000 / Math.max(wMM, hMM), 1.5, 8); // working pixels per mm
     const W = Math.max(16, Math.round(wMM * ppm)), H = Math.max(16, Math.round(hMM * ppm));
@@ -89,10 +90,17 @@
     const cv = document.createElement('canvas');
     cv.width = G.W; cv.height = G.H;
     const x = cv.getContext('2d', { willReadFrequently: true });
-    x.fillStyle = '#ffffff'; x.fillRect(0, 0, G.W, G.H);
+    x.fillStyle = c.canvasColor; x.fillRect(0, 0, G.W, G.H);
     x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
-    const cr = S.crop || { x: 0, y: 0, w: S.img.naturalWidth, h: S.img.naturalHeight };
-    x.drawImage(S.img, cr.x, cr.y, cr.w, cr.h, 0, 0, G.W, G.H);
+    const cr = S.crop;
+    const pr = photoInWork(cr);
+    x.drawImage(S.img, pr.x, pr.y, pr.w, pr.h);
+    outside = null;
+    if (pr.x > 0.5 || pr.y > 0.5 || pr.x + pr.w < G.W - 0.5 || pr.y + pr.h < G.H - 0.5) {
+      outside = new Uint8Array(G.W * G.H);
+      const x0 = Math.round(pr.x), x1 = Math.round(pr.x + pr.w), y0 = Math.round(pr.y), y1 = Math.round(pr.y + pr.h);
+      for (let y = 0; y < G.H; y++) for (let xx = 0; xx < G.W; xx++) if (xx < x0 || xx >= x1 || y < y0 || y >= y1) outside[y * G.W + xx] = 1;
+    }
     const d = x.getImageData(0, 0, G.W, G.H).data;
     const C = c.contrast * 1.28, cf = (259 * (C + 255)) / (255 * (259 - C)), B = c.brightness * 1.28, sat = c.saturation / 100;
     for (let i = 0; i < d.length; i += 4) {
@@ -114,15 +122,21 @@
     return d;
   }
 
+  // Where the whole photo lands in working pixels (it can stick out past the canvas).
+  function photoInWork(cr) {
+    const kx = G.W / cr.w, ky = G.H / cr.h;
+    return { x: -cr.x * kx, y: -cr.y * ky, w: S.img.naturalWidth * kx, h: S.img.naturalHeight * ky };
+  }
+
   // Important areas (painted on the Photo tab) in working pixels, or null if none.
   function importantMask() {
     if (!S.mark || !S.markVersion) return null;
-    const cr = S.crop || { x: 0, y: 0, w: S.img.naturalWidth, h: S.img.naturalHeight };
-    const sc = S.mark.width / S.img.naturalWidth;
+    const cr = S.crop;
+    const pr = photoInWork(cr);
     const cv = document.createElement('canvas');
     cv.width = G.W; cv.height = G.H;
     const x = cv.getContext('2d', { willReadFrequently: true });
-    x.drawImage(S.mark, cr.x * sc, cr.y * sc, cr.w * sc, cr.h * sc, 0, 0, G.W, G.H);
+    x.drawImage(S.mark, pr.x, pr.y, pr.w, pr.h);
     const a = x.getImageData(0, 0, G.W, G.H).data, m = new Uint8Array(G.W * G.H);
     let any = 0;
     for (let i = 0; i < m.length; i++) if (a[i * 4 + 3] > 64) { m[i] = 1; any++; }
@@ -132,7 +146,7 @@
   // ---------- colors ----------
   // Must-have colors: the photo's color around each picked spot (after the photo settings).
   function pinColors() {
-    const cr = S.crop || { x: 0, y: 0, w: S.img.naturalWidth, h: S.img.naturalHeight };
+    const cr = S.crop;
     const out = [], rad = Math.max(2, Math.round(G.ppm));
     for (const pin of S.pins) {
       const sx = pin.u * S.img.naturalWidth, sy = pin.v * S.img.naturalHeight;
@@ -420,7 +434,7 @@
       if (kPrep !== keys.prep) {
         imp = importantMask();
         prep = prepare(c);
-        bins = Quant.makeBins(prep, G.W * G.H, imp, IMPORTANT_WEIGHT);
+        bins = Quant.makeBins(prep, G.W * G.H, imp, IMPORTANT_WEIGHT, outside);
         keys.prep = kPrep; keys.quant = null;
       }
       const pins = pinColors(), levels = dotLevels(c);
@@ -443,6 +457,7 @@
       if (kClean !== keys.clean) {
         const cl = cleanLabels(V.labels, c.minDetail * G.ppm, V, c.dotSpacing * G.ppm);
         solid = renderDots(cl, V, c.dotSpacing * G.ppm);
+        if (outside) for (let i = 0; i < solid.length; i++) if (outside[i]) solid[i] = 255; // no paint where there's no photo
         keys.clean = kClean;
       }
       layers = buildLayers(c);
@@ -491,77 +506,113 @@
 
   function setSize(w, h) { if (canvas.width !== w) canvas.width = w; if (canvas.height !== h) canvas.height = h; }
 
-  function drawPhoto(dragRect) {
-    const iw = S.img.naturalWidth, ih = S.img.naturalHeight, sc = Math.min(1, 1600 / Math.max(iw, ih));
-    S.photoScale = sc;
-    setSize(Math.round(iw * sc), Math.round(ih * sc));
-    ctx.drawImage(S.img, 0, 0, canvas.width, canvas.height);
-    if (S.mark && S.markVersion) { ctx.save(); ctx.globalAlpha = 0.45; ctx.drawImage(S.mark, 0, 0, canvas.width, canvas.height); ctx.restore(); }
-    const r = dragRect || cropRect();
-    if (r) {
-      ctx.save();
-      ctx.fillStyle = 'rgba(0,0,0,.65)';
-      ctx.beginPath(); ctx.rect(0, 0, canvas.width, canvas.height); ctx.rect(r.x, r.y, r.w, r.h); ctx.fill('evenodd');
-      ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(1, canvas.width / 600); ctx.setLineDash([8, 6]);
-      ctx.strokeRect(r.x, r.y, r.w, r.h);
-      if (S.tool === 'crop') {
-        const hs = handleSize();
-        ctx.setLineDash([]); ctx.fillStyle = '#fff'; ctx.strokeStyle = '#000'; ctx.lineWidth = hs / 6;
-        for (const [hx, hy] of [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]]) {
-          ctx.fillRect(hx - hs / 2, hy - hs / 2, hs, hs); ctx.strokeRect(hx - hs / 2, hy - hs / 2, hs, hs);
-        }
-      }
-      ctx.restore();
+  // ---------- Photo tab: the canvas with the photo placed on it ----------
+  // S.crop is the part of the photo (in photo pixels) that lands on the canvas. It can reach
+  // past the photo's edges: then the photo is smaller than the canvas and the rest stays bare.
+  const fillCrop = ratio => shapeCrop(ratio);
+  function fitCrop(ratio) { // whole photo visible, centered, bare canvas around it
+    const iw = S.img.naturalWidth, ih = S.img.naturalHeight;
+    let w = iw, h = iw * ratio;
+    if (h < ih) { h = ih; w = ih / ratio; }
+    return { x: (iw - w) / 2, y: (ih - h) / 2, w, h };
+  }
+  // Keeps the photo a sensible size and at least partly on the canvas.
+  function limitCrop(cr) {
+    const ratio = +ctl().cropShape, iw = S.img.naturalWidth, ih = S.img.naturalHeight;
+    const lo = Math.max(20, fillCrop(ratio).w / 10), hi = fitCrop(ratio).w * 6;
+    const w = clamp(cr.w, lo, hi), h = w * ratio, cx = cr.x + cr.w / 2, cy = cr.y + cr.h / 2;
+    const mx = 0.1 * Math.min(w, iw), my = 0.1 * Math.min(h, ih);
+    return { x: clamp(cx - w / 2, mx - w, iw - mx), y: clamp(cy - h / 2, my - h, ih - my), w, h };
+  }
+  function photoLayout(cr = S.crop) {
+    const ratio = +ctl().cropShape, cw = ratio <= 1 ? 1000 : 1000 / ratio, ch = cw * ratio, pad = 200, k = cw / cr.w;
+    return { cw, ch, pad, k, W: Math.round(cw + 2 * pad), H: Math.round(ch + 2 * pad),
+      photo: { x: pad - cr.x * k, y: pad - cr.y * k, w: S.img.naturalWidth * k, h: S.img.naturalHeight * k } };
+  }
+  // The crop that puts the photo at display rectangle (px, py, width pw).
+  function cropFromPhoto(L, px, py, pw) {
+    const k = pw / S.img.naturalWidth;
+    return { x: (L.pad - px) / k, y: (L.pad - py) / k, w: L.cw / k, h: L.ch / k };
+  }
+  const photoCorners = ph => [[ph.x, ph.y], [ph.x + ph.w, ph.y], [ph.x, ph.y + ph.h], [ph.x + ph.w, ph.y + ph.h]];
+
+  function drawPhoto(tmpCrop) {
+    const L = photoLayout(tmpCrop || S.crop), ph = L.photo, c = ctl();
+    S.photoLayout = L;
+    setSize(L.W, L.H);
+    ctx.save();
+    ctx.fillStyle = '#7d828b'; ctx.fillRect(0, 0, L.W, L.H);
+    ctx.fillStyle = c.canvasColor; ctx.fillRect(L.pad, L.pad, L.cw, L.ch);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(S.img, ph.x, ph.y, ph.w, ph.h);
+    if (S.mark && S.markVersion) { ctx.globalAlpha = 0.45; ctx.drawImage(S.mark, ph.x, ph.y, ph.w, ph.h); ctx.globalAlpha = 1; }
+    // Dim what falls off the canvas.
+    ctx.fillStyle = 'rgba(30,32,36,.62)';
+    ctx.beginPath(); ctx.rect(0, 0, L.W, L.H); ctx.rect(L.pad, L.pad, L.cw, L.ch); ctx.fill('evenodd');
+    const lw = Math.max(1, cssToCanvas() * 1.5);
+    ctx.lineWidth = lw * 2; ctx.strokeStyle = '#fff'; ctx.strokeRect(L.pad, L.pad, L.cw, L.ch);
+    ctx.fillStyle = '#fff'; ctx.font = `${Math.round(13 * cssToCanvas())}px system-ui`; ctx.textBaseline = 'bottom';
+    ctx.fillText(`Your canvas: ${fmtLen(toMM(c.width, c.units), c.units)} × ${fmtLen(toMM(c.height, c.units), c.units)}`, L.pad, L.pad - 6 * cssToCanvas());
+    if (S.tool === 'crop') {
+      ctx.setLineDash([8 * lw, 6 * lw]); ctx.lineWidth = lw; ctx.strokeStyle = '#ffd23f';
+      ctx.strokeRect(ph.x, ph.y, ph.w, ph.h); ctx.setLineDash([]);
+      const hs = handleSize();
+      ctx.fillStyle = '#ffd23f'; ctx.strokeStyle = '#000'; ctx.lineWidth = hs / 6;
+      for (const [hx, hy] of photoCorners(ph)) { ctx.fillRect(hx - hs / 2, hy - hs / 2, hs, hs); ctx.strokeRect(hx - hs / 2, hy - hs / 2, hs, hs); }
     }
-    drawPins();
+    ctx.restore();
+    drawPins(ph);
+    if (!tmpCrop) syncPhotoSize();
+  }
+  // Photo tab size readout and slider (100% = the photo just covers the canvas).
+  function syncPhotoSize(cr = S.crop) {
+    if (!S.img) return;
+    const c = ctl(), pct = fillCrop(+c.cropShape).w / cr.w * 100;
+    $('photoSize').value = Math.round(clamp(Math.log(pct / 100) / Math.log(2) * 100, -330, 250));
+    const wMM = toMM(c.width, c.units) * S.img.naturalWidth / cr.w, hMM = wMM * S.img.naturalHeight / S.img.naturalWidth;
+    $('photoSizeOut').textContent = `photo ${fmtLen(wMM, c.units)} × ${fmtLen(hMM, c.units)}`;
   }
 
-  // Crop box in Photo-tab canvas pixels (the whole photo if there is no crop).
-  function cropRect() {
-    const sc = S.photoScale, c = S.crop || { x: 0, y: 0, w: S.img.naturalWidth, h: S.img.naturalHeight };
-    return { x: c.x * sc, y: c.y * sc, w: c.w * sc, h: c.h * sc };
-  }
-  const cssToCanvas = () => canvas.width / canvas.getBoundingClientRect().width;
+  const cssToCanvas = () => { const w = canvas.getBoundingClientRect().width; return w ? canvas.width / w : 1; };
   const handleSize = () => 12 * cssToCanvas();
 
-  // Largest centered crop with the chosen shape (height / width), or null for the whole photo.
+  // Largest centered crop with the chosen shape (height / width): the photo fills the canvas.
   function shapeCrop(ratio) {
-    if (!(ratio > 0)) return null;
     const iw = S.img.naturalWidth, ih = S.img.naturalHeight;
-    let w = iw, h = Math.round(iw * ratio);
-    if (h > ih) { h = ih; w = Math.round(ih / ratio); }
-    return { x: Math.round((iw - w) / 2), y: Math.round((ih - h) / 2), w, h };
+    if (!(ratio > 0)) ratio = ih / iw;
+    let w = iw, h = iw * ratio;
+    if (h > ih) { h = ih; w = ih / ratio; }
+    return { x: (iw - w) / 2, y: (ih - h) / 2, w, h };
   }
 
-  // Keeps a dragged crop box at the chosen shape and inside the photo.
-  function shapeDrag(d) {
-    const ratio = +ctl().cropShape;
-    let w = Math.abs(d.x1 - d.x0), h = Math.abs(d.y1 - d.y0);
-    if (ratio > 0) {
-      h = w * ratio;
-      const sx = Math.sign(d.x1 - d.x0) || 1, sy = Math.sign(d.y1 - d.y0) || 1;
-      const maxW = sx > 0 ? canvas.width - d.x0 : d.x0, maxH = sy > 0 ? canvas.height - d.y0 : d.y0;
-      const k = Math.min(1, maxW / w || 1, maxH / h || 1);
-      w *= k; h *= k;
-      return { x: sx > 0 ? d.x0 : d.x0 - w, y: sy > 0 ? d.y0 : d.y0 - h, w, h };
+  // Zoom the photo by factor f, keeping the photo point under display point (px, py) still.
+  function zoomPhoto(f, px, py) {
+    const L = photoLayout(), cr = S.crop;
+    const ix = cr.x + (px - L.pad) / L.k, iy = cr.y + (py - L.pad) / L.k, k2 = L.k * f;
+    let n = { x: ix - (px - L.pad) / k2, y: iy - (py - L.pad) / k2, w: L.cw / k2, h: L.ch / k2 };
+    const lim = limitCrop(n);
+    if (Math.abs(lim.w - n.w) > 1e-6) { // hit the size limit: zoom about the canvas center instead
+      n = { x: cr.x + cr.w / 2 - lim.w / 2, y: cr.y + cr.h / 2 - lim.h / 2, w: lim.w, h: lim.h };
     }
-    return { x: Math.min(d.x0, d.x1), y: Math.min(d.y0, d.y1), w, h };
+    S.crop = limitCrop(n);
+    drawPhoto();
+    schedule(400);
   }
 
-  function addPin(sx, sy) {
-    const cr = S.crop || { x: 0, y: 0, w: S.img.naturalWidth, h: S.img.naturalHeight };
-    if (sx < cr.x || sy < cr.y || sx >= cr.x + cr.w || sy >= cr.y + cr.h) { setStatus('Pick a color inside the cropped area.'); return; }
+  function addPin(u, v) {
+    const iw = S.img.naturalWidth, ih = S.img.naturalHeight, sx = u * iw, sy = v * ih, cr = S.crop;
+    if (u < 0 || v < 0 || u >= 1 || v >= 1 || sx < cr.x || sy < cr.y || sx >= cr.x + cr.w || sy >= cr.y + cr.h) { setStatus('Pick a color on the photo, inside the canvas.'); return; }
     if (S.pins.length >= 8) { setStatus('Up to 8 must-have colors.'); return; }
-    S.pins.push({ u: sx / S.img.naturalWidth, v: sy / S.img.naturalHeight });
+    S.pins.push({ u, v });
     drawPhoto();
     schedule(0);
   }
 
-  function drawPins() {
+  function drawPins(ph) {
     const r = Math.max(6, canvas.width / 90);
     ctx.save();
     S.pins.forEach((pin, i) => {
-      const x = pin.u * canvas.width, y = pin.v * canvas.height;
+      const x = ph.x + pin.u * ph.w, y = ph.y + pin.v * ph.h;
       ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI);
       ctx.fillStyle = pin.rgb ? hex(pin.rgb) : '#888'; ctx.fill();
       ctx.lineWidth = r / 3; ctx.strokeStyle = '#fff'; ctx.stroke();
@@ -740,10 +791,11 @@
     $('photoTools').hidden = v.type !== 'photo';
     for (const b of document.querySelectorAll('#photoTools [data-tool]')) b.classList.toggle('active', b.dataset.tool === S.tool);
     $('brushWrap').hidden = S.tool !== 'mark' && S.tool !== 'erase';
+    $('sizeWrap').hidden = S.tool !== 'crop';
     $('clearMarks').disabled = !S.markVersion;
     let h = '';
     if (v.type === 'photo') h = {
-      crop: 'Drag inside the box to move it, drag a corner to resize it, or drag outside it to draw a new one.',
+      crop: 'Drag the photo to move it. Drag a yellow corner, scroll, or use the slider to size it. Anything off the canvas is cut away; canvas the photo doesn\'t cover stays bare.',
       mark: 'Paint over the parts that matter most (face, hands, guitar). They get priority for colors and keep more detail.',
       erase: 'Paint to remove important-area marks.',
       color: 'Click a color that must get its own layer.',
@@ -767,35 +819,38 @@
     const r = canvas.getBoundingClientRect();
     return { x: (e.clientX - r.left) / r.width * canvas.width, y: (e.clientY - r.top) / r.height * canvas.height };
   };
-  // Photo tab: what a drag does depends on the tool and, for crop, where it starts.
+  // Photo tab: what a drag does depends on the tool and, for Move / size, where it starts.
   function photoDragStart(p) {
     if (S.tool === 'mark' || S.tool === 'erase') { paintMark(p, p); return 'paint'; }
     if (S.tool !== 'crop') return 'click';
-    const r = cropRect(), hs = handleSize() * 1.2;
-    const corners = [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]];
+    const L = photoLayout(), hs = handleSize() * 1.3, cs = photoCorners(L.photo);
+    drag.L = L; drag.crop = { ...S.crop };
     for (let i = 0; i < 4; i++) {
-      if (Math.abs(p.x - corners[i][0]) < hs && Math.abs(p.y - corners[i][1]) < hs) {
-        const o = corners[3 - i];
-        drag.x0 = o[0]; drag.y0 = o[1]; // resize from the opposite corner
+      if (Math.abs(p.x - cs[i][0]) < hs && Math.abs(p.y - cs[i][1]) < hs) {
+        drag.ax = cs[3 - i][0]; drag.ay = cs[3 - i][1]; // resize from the opposite corner
+        drag.dx = Math.sign(cs[i][0] - drag.ax); drag.dy = Math.sign(cs[i][1] - drag.ay);
         return 'resize';
       }
     }
-    if (S.crop && p.x > r.x && p.x < r.x + r.w && p.y > r.y && p.y < r.y + r.h) { drag.box = r; return 'move'; }
-    return 'new';
+    return 'move';
   }
-  function movedBox(d) {
-    const r = d.box;
-    return {
-      x: clamp(r.x + d.x1 - d.sx, 0, canvas.width - r.w), y: clamp(r.y + d.y1 - d.sy, 0, canvas.height - r.h), w: r.w, h: r.h,
-    };
+  // The crop a Move / size drag would give.
+  function dragCrop(d) {
+    const L = d.L;
+    if (d.mode === 'move') return limitCrop({ ...d.crop, x: d.crop.x - (d.x1 - d.sx) / L.k, y: d.crop.y - (d.y1 - d.sy) / L.k });
+    const a = S.img.naturalHeight / S.img.naturalWidth;
+    const pw = Math.max(10, d.dx * (d.x1 - d.ax), d.dy * (d.y1 - d.ay) / a), ph = pw * a;
+    const px = d.dx > 0 ? d.ax : d.ax - pw, py = d.dy > 0 ? d.ay : d.ay - ph;
+    return limitCrop(cropFromPhoto(L, px, py, pw));
   }
   function paintMark(a, b) {
-    const m = S.mark.getContext('2d'), sc = S.mark.width / canvas.width;
+    const ph = photoLayout().photo, m = S.mark.getContext('2d'), sc = S.mark.width / ph.w;
+    const mx = q => (q.x - ph.x) * sc, my = q => (q.y - ph.y) * sc;
     m.save();
     m.globalCompositeOperation = S.tool === 'erase' ? 'destination-out' : 'source-over';
     m.strokeStyle = 'rgb(255,40,90)'; m.lineCap = 'round';
     m.lineWidth = +$('brushSize').value * cssToCanvas() * sc;
-    m.beginPath(); m.moveTo(a.x * sc, a.y * sc); m.lineTo(b.x * sc + 0.01, b.y * sc); m.stroke();
+    m.beginPath(); m.moveTo(mx(a), my(a)); m.lineTo(mx(b) + 0.01, my(b)); m.stroke();
     m.restore();
   }
 
@@ -810,20 +865,19 @@
   canvas.addEventListener('pointermove', e => {
     if (!drag) {
       if (S.view.type === 'photo' && S.tool === 'crop' && S.img) {
-        const p = toCanvas(e), r = cropRect(), hs = handleSize() * 1.2;
-        const nearCorner = [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]].some(c => Math.abs(p.x - c[0]) < hs && Math.abs(p.y - c[1]) < hs);
-        const inside = S.crop && p.x > r.x && p.x < r.x + r.w && p.y > r.y && p.y < r.y + r.h;
-        canvas.style.cursor = nearCorner ? 'nwse-resize' : inside ? 'move' : 'crosshair';
+        const p = toCanvas(e), hs = handleSize() * 1.3;
+        const nearCorner = photoCorners(photoLayout().photo).some(c => Math.abs(p.x - c[0]) < hs && Math.abs(p.y - c[1]) < hs);
+        canvas.style.cursor = nearCorner ? 'nwse-resize' : 'move';
       }
       return;
     }
     const p = toCanvas(e);
     const prev = { x: drag.x1, y: drag.y1 };
-    drag.x1 = clamp(p.x, 0, canvas.width); drag.y1 = clamp(p.y, 0, canvas.height);
-    if (S.view.type === 'photo') {
+    const photo = S.view.type === 'photo';
+    drag.x1 = photo ? p.x : clamp(p.x, 0, canvas.width); drag.y1 = photo ? p.y : clamp(p.y, 0, canvas.height);
+    if (photo) {
       if (drag.mode === 'paint') { paintMark(prev, { x: drag.x1, y: drag.y1 }); S.markVersion = S.markVersion || 1; drawPhoto(); }
-      else if (drag.mode === 'move') drawPhoto(movedBox(drag));
-      else if (drag.mode === 'new' || drag.mode === 'resize') drawPhoto(shapeDrag(drag));
+      else if (drag.mode === 'move' || drag.mode === 'resize') { const cr = dragCrop(drag); drawPhoto(cr); syncPhotoSize(cr); }
     } else if (S.view.type === 'layer') {
       drawLayer(layers.find(l => l.p.id === S.view.id), drag);
     }
@@ -837,15 +891,11 @@
     const moved = Math.hypot(e.clientX - d.cx, e.clientY - d.cy) > 5;
     const v = S.view;
     if (v.type === 'photo') {
-      const sc = S.photoScale;
       if (d.mode === 'paint') { S.markVersion++; drawPhoto(); updateViewBar(); schedule(0); return; }
-      if (d.mode === 'click') { if (!moved) addPin(d.x0 / sc, d.y0 / sc); return; }
+      if (d.mode === 'click') { if (!moved) { const ph = photoLayout().photo; addPin((d.x0 - ph.x) / ph.w, (d.y0 - ph.y) / ph.h); } return; }
       if (!moved) { drawPhoto(); return; }
-      const r = d.mode === 'move' ? movedBox(d) : shapeDrag(d);
-      const w = r.w / sc, h = r.h / sc;
-      if (w < 20 || h < 20) { drawPhoto(); return; }
-      S.crop = { x: Math.round(r.x / sc), y: Math.round(r.y / sc), w: Math.round(w), h: Math.round(h) };
-      drawPhoto();
+      S.crop = dragCrop(d);
+      drawPhoto(); updateViewBar();
       schedule(0);
     } else if (v.type === 'preview') {
       if (moved) return;
@@ -1004,16 +1054,34 @@
     S.mark.getContext('2d').clearRect(0, 0, S.mark.width, S.mark.height);
     S.markVersion = 0; drawPhoto(); updateViewBar(); schedule(0);
   });
-  $('resetCrop').addEventListener('click', () => { if (S.img) { S.crop = shapeCrop(+ctl().cropShape); schedule(0); } });
-  // A new width × height shape: keep the crop box centered where it was, at the new shape.
+  const placePhoto = f => () => { if (!S.img) return; S.crop = f(+ctl().cropShape); if (S.view.type === 'photo') drawPhoto(); schedule(0); };
+  $('resetCrop').addEventListener('click', placePhoto(fillCrop));
+  $('fillPhoto').addEventListener('click', placePhoto(fillCrop));
+  $('fitPhoto').addEventListener('click', placePhoto(fitCrop));
+  $('photoSize').addEventListener('input', e => {
+    if (!S.img) return;
+    const L = photoLayout(), want = fillCrop(+ctl().cropShape).w / (2 ** (+e.target.value / 100));
+    zoomPhoto(S.crop.w / want, L.pad + L.cw / 2, L.pad + L.ch / 2);
+  });
+  canvas.addEventListener('wheel', e => {
+    if (!S.img || S.view.type !== 'photo') return;
+    e.preventDefault();
+    const p = toCanvas(e);
+    zoomPhoto(Math.exp(-clamp(e.deltaY, -200, 200) * 0.0015), p.x, p.y);
+  }, { passive: false });
+  // A new width × height shape: keep the photo where it was, at the same size on the canvas
+  // (if it filled the canvas before, it still does).
   function refitCrop() {
     if (!S.img) return;
-    const ratio = +ctl().cropShape, iw = S.img.naturalWidth, ih = S.img.naturalHeight;
-    const c = S.crop || { x: 0, y: 0, w: iw, h: ih }, cx = c.x + c.w / 2, cy = c.y + c.h / 2;
+    const ratio = +ctl().cropShape, iw = S.img.naturalWidth, ih = S.img.naturalHeight, c = S.crop;
+    const filled = c.x >= -0.5 && c.y >= -0.5 && c.x + c.w <= iw + 0.5 && c.y + c.h <= ih + 0.5;
+    const cx = c.x + c.w / 2, cy = c.y + c.h / 2;
     let w = Math.sqrt(c.w * c.h / ratio), h = w * ratio;
-    const k = Math.min(1, iw / w, ih / h);
-    w *= k; h *= k;
-    S.crop = { x: Math.round(clamp(cx - w / 2, 0, iw - w)), y: Math.round(clamp(cy - h / 2, 0, ih - h)), w: Math.round(w), h: Math.round(h) };
+    if (filled) {
+      const k = Math.min(1, iw / w, ih / h);
+      w *= k; h *= k;
+      S.crop = { x: clamp(cx - w / 2, 0, iw - w), y: clamp(cy - h / 2, 0, ih - h), w, h };
+    } else S.crop = limitCrop({ x: cx - w / 2, y: cy - h / 2, w, h });
     if (S.view.type === 'photo') drawPhoto();
   }
   for (const id of ['width', 'height']) $(id).addEventListener('change', () => { $('preset').value = ''; refitCrop(); schedule(0); });
@@ -1023,7 +1091,7 @@
     if (v === 'photo') {
       if (!S.img) return;
       $('height').value = +(+$('width').value * S.img.naturalHeight / S.img.naturalWidth).toFixed(2);
-      S.crop = null;
+      S.crop = shapeCrop(S.img.naturalHeight / S.img.naturalWidth);
       if (S.view.type === 'photo') drawPhoto();
     } else {
       const [w, h] = v.split('x').map(Number);
@@ -1036,7 +1104,7 @@
   for (const el of document.querySelectorAll('#panel input, #panel select')) {
     if (el.closest('#layerList')) continue;
     if (el.id === 'canvasColor') {
-      el.addEventListener('input', () => { if (S.view.type === 'preview' && S.img) drawPreview(); });
+      el.addEventListener('input', () => { if (!S.img) return; if (S.view.type === 'preview') drawPreview(); else if (S.view.type === 'photo') drawPhoto(); });
       el.addEventListener('change', () => { if (ctl().shading === 'dots') schedule(0); }); // dots over bare canvas
       continue;
     }

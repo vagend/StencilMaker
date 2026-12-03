@@ -11,7 +11,7 @@ leaves your computer (no uploads, no account).
 2. **Open photo**: drag one in, paste one, paste a picture link at the top, or click the button.
 3. **Size**: type any width and height (or pick a preset like 24 × 36 in).
 4. **Photo tab** tools:
-   - **Crop**: drag inside the box to move it, drag a corner to resize it. It keeps your width × height shape.
+   - **Move / size photo**: the white box is your canvas. Drag the photo to move it; drag a yellow corner, scroll, or use the **Size** slider to make it bigger or smaller. **Fit whole photo** shrinks it so all of it is on the canvas; **Fill canvas** covers the canvas edge to edge. Canvas the photo doesn't cover stays bare (no paint).
    - **Mark important**: paint over what matters most (a face, hands, the guitar). Those areas get priority for colors and keep more detail. **Erase marks** undoes painting.
    - **Pick must-have color**: click a color that must get its own layer.
 5. **Style**: *Realistic* splits the picture into light-to-shadow layers, each painted in the photo's own color at that brightness. This looks most like the photo. *Photo colors* gives a bolder pop-art look.

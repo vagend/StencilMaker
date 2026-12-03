@@ -22,8 +22,8 @@
       <div class="row"><label for="contrast">Contrast</label><input type="range" id="contrast" min="-100" max="100" value="0"><output></output></div>
       <div class="row"><label for="saturation">Color strength</label><input type="range" id="saturation" min="0" max="200" value="100"><output></output></div>
       <div class="row"><label for="smoothing">Smoothing</label><input type="range" id="smoothing" min="0" max="6" step="0.5" value="1.5"><output></output></div>
-      <div class="row"><button id="resetCrop" class="btn small">Reset crop</button></div>
-      <p class="hint">Smoothing keeps edges sharp and evens out flat areas. On the <b>Photo</b> tab, move or resize the crop box to frame the picture.</p>
+      <div class="row"><button id="resetCrop" class="btn small">Reset photo position</button></div>
+      <p class="hint">Smoothing keeps edges sharp and evens out flat areas. On the <b>Photo</b> tab, drag the photo to move it on your canvas and drag its corners (or scroll) to size it.</p>
     </details>
 
     <details open>
@@ -109,10 +109,16 @@
     </div>
     <div id="viewBar">
       <span id="photoTools" class="tools" hidden>
-        <button class="btn small" data-tool="crop">Crop</button>
+        <button class="btn small" data-tool="crop">Move / size photo</button>
         <button class="btn small" data-tool="mark">Mark important</button>
         <button class="btn small" data-tool="erase">Erase marks</button>
         <button class="btn small" data-tool="color">Pick must-have color</button>
+        <span id="sizeWrap" class="tools">
+          <label class="brush">Size <input type="range" id="photoSize" min="-330" max="250" value="0"></label>
+          <output id="photoSizeOut" class="brush"></output>
+          <button id="fitPhoto" class="btn small" title="Shrink the photo so all of it is on the canvas">Fit whole photo</button>
+          <button id="fillPhoto" class="btn small" title="Photo covers the whole canvas, edges trimmed">Fill canvas</button>
+        </span>
         <label id="brushWrap" class="brush">Brush <input type="range" id="brushSize" min="5" max="120" value="40"></label>
         <button id="clearMarks" class="btn small">Clear marks</button>
       </span>

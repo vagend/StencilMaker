@@ -44,10 +44,10 @@ const Quant = (() => {
   // Groups the pixels into color bins. Returns what the other functions need.
   // imp (optional): 1 for pixels in important areas; those count `weight` times when
   // picking colors and judging how well the colors match.
-  function makeBins(rgba, n, imp, weight = 1) {
+  function makeBins(rgba, n, imp, weight = 1, skip = null) {
     const NB = 32768, binOf = new Uint16Array(n), cnt = new Float64Array(NB), sum = new Float64Array(NB * 3);
     for (let i = 0; i < n; i++) {
-      const r = rgba[i * 4], g = rgba[i * 4 + 1], b = rgba[i * 4 + 2], w = imp && imp[i] ? weight : 1;
+      const r = rgba[i * 4], g = rgba[i * 4 + 1], b = rgba[i * 4 + 2], w = skip && skip[i] ? 1e-6 : imp && imp[i] ? weight : 1;
       const bin = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
       binOf[i] = bin; cnt[bin] += w; sum[bin * 3] += r * w; sum[bin * 3 + 1] += g * w; sum[bin * 3 + 2] += b * w;
     }
