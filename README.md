@@ -16,7 +16,13 @@ leaves your computer (no uploads, no account).
    - **Pick must-have color**: click a color that must get its own layer.
    - **Color area**: paint where a must-have color may be used (say, red only on the guitar). Outside that area it isn't used. **Use everywhere** removes the area.
 5. **Style**: *Realistic* splits the picture into light-to-shadow layers, each painted in the photo's own color at that brightness. This looks most like the photo. *Photo colors* gives a bolder pop-art look.
-6. **Layers**: *Auto* uses the fewest layers that match the photo at the **Color accuracy** you
+6. **Colors per stencil: Several (spray zones)** (default): a stencil can be sprayed in more than
+   one color. Hair, skin and background often have the same brightness but different colors, so
+   each stencil's area is split into a few big zones, each with its own paint. Small, strongly
+   colored details get their own small zone too. You spray the main color through the whole
+   stencil, then lay a simple cut **mask** over it for each other color. **Paint cans** limits
+   how many different paints you need. Painting steps and `paint-guide.txt` list every spray.
+7. **Layers**: *Auto* uses the fewest layers that match the photo at the **Color accuracy** you
    pick, or choose a number yourself. Colors are matched to the photo and sorted lightest to
    darkest, which is the order you spray them.
    - **Must-have colors**: on the Photo tab, click a color you want for sure (skin, eyes, a
@@ -24,9 +30,9 @@ leaves your computer (no uploads, no account).
    - Click a color swatch to set it to the paint you actually have.
    - Tick **skip** for a color that should stay bare canvas, like a white background.
    - Use ▲▼ to change the paint order.
-7. **Cricut mat**: 12×12 or 12×24 (or roll for Maker 3 / Explore 3). Anything bigger than the mat is cut in
+8. **Cricut mat**: 12×12 or 12×24 (or roll for Maker 3 / Explore 3). Anything bigger than the mat is cut in
    pieces that butt together; half-diamond notches in the border meet where pieces join.
-8. **Loose pieces** (the middle of an "O", an eye highlight, ...):
+9. **Loose pieces** (the middle of an "O", an eye highlight, ...):
    - *Keep them: stencil vinyl + transfer tape* (best for photos): no bridges. Cut from
      adhesive stencil vinyl and lay each layer down with transfer tape, which holds every
      piece in place.
@@ -34,15 +40,15 @@ leaves your computer (no uploads, no account).
      the sheet, routed where a later coat will cover them when possible.
    - *Show me, I'll fix them*: loose pieces are red. On a Stencil tab, drag across a gap to
      add a bridge, or click a piece to let it fall out. Ctrl/Cmd+Z undoes.
-9. **Painted preview** shows the finished result, including bridge gaps. **Painting steps** shows
+10. **Painted preview** shows the finished result, including bridge gaps. **Painting steps** shows
    every stencil in spray order next to the canvas after that coat. **Before / after** (once you
    mark areas or pick must-have colors) shows the same settings with and without them, side by side. On a **Stencil** tab, the
    holes you spray through are shown in that layer's paint color, the stencil material is hatched
    gray, and each mat piece is labeled like its cut file (row, col). ◀ ▶ step through the stencils.
-10. **Save project** downloads a `.stencil` file with the photo, every setting, the photo's place,
+11. **Save project** downloads a `.stencil` file with the photo, every setting, the photo's place,
    must-have colors, marks and your paint colors, skips and fixes. **Open project** opens it again.
    The app also remembers your last project in this browser: **Continue where you left off**.
-11. **Export all stencils (ZIP)**: one SVG per stencil sheet, a `paint-guide.txt` with the
+12. **Export all stencils (ZIP)**: one SVG per stencil sheet, a `paint-guide.txt` with the
    paint order, and a `preview.png`.
 
 ## Cutting on a Cricut
@@ -77,6 +83,7 @@ Plain HTML/CSS/JavaScript with no build step and no dependencies:
 - `js/quantize.js`: photo-matched colors (weighted k-means in Lab color space, must-have colors)
 - `js/filters.js`: edge-preserving smoothing (Kuwahara)
 - `js/stencil.js`: cleanup, loose-piece detection, automatic bridges
+- `js/zones.js`: spray zones (several paints per stencil), accent details, paint cans
 - `js/trace.js`: pixel mask → smooth SVG cut paths
 - `js/zip.js`: minimal ZIP writer
 - `js/app.js`: UI and pipeline

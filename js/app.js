@@ -21,12 +21,14 @@
     tool: 'crop', // Photo tab tool: crop | mark | erase | color
     mark: null,  // canvas (photo display size): painted "important" areas
     markVersion: 0,
+    canOverride: {}, // your paint for a computed can color: { '#computed': '#yours' }
     areaVersion: 0, // bumps when a must-have color's area is painted
     areaPin: 0,  // which must-have color the Color area tool paints for
   };
   let outside = null; // working pixels the photo doesn't cover (bare canvas), or null
   let imp = null; // important areas in working pixels (1 = important), or null if none
   let G = null, prep = null, bins = null, quant = null, labels = null, solid = null, layers = [];
+  let Z = null; // spray zones: { cans: [{ rgb, hex, orig, letter }], byId: { [id]: { can: Uint8Array|null, list: [can index, biggest first] } } }
   const keys = {};
 
   // ---------- helpers ----------
@@ -44,6 +46,7 @@
       height: Math.max(0.5, +$('height').value || 1),
       mat: $('mat').value, margin: Math.max(0.1, +$('margin').value || 1),
       nColors: $('nColors').value, accuracy: +$('accuracy').value, colorStyle: $('colorStyle').value,
+      zones: $('sprayZones').value === 'on', maxCans: $('maxCans').value,
       layerMode: $('layerMode').value,
       canvasColor: $('canvasColor').value,
       minDetail: +$('minDetail').value, bridgeWidth: +$('bridgeWidth').value,
@@ -283,6 +286,70 @@
     return L;
   }
 
+  // ---------- spray zones ----------
+  function zoneOptions(c) {
+    const mm = G.ppm;
+    return { radius: 0.025 * Math.max(G.W, G.H), maxZones: 4, sameDE: 10, accents: true, accentDE: 25,
+      accentMin: Math.round((8 * mm) ** 2), accentClean: Math.max(1, c.minDetail * mm / 2), accentPad: 4 * mm, maxAccents: 3 };
+  }
+  // Works out each stencil's zones and the paint cans for them. pal: palette entries in paint order.
+  function sprayZones(c, sol, pal) {
+    const lys = pal.filter(p => !p.skip).map(p => ({ id: p.id, fixed: p.pinned, fixedLab: p.pinned ? Quant.rgbToLab(p.rgb) : null }));
+    const zs = Zones.split(sol, G.W, G.H, bins, lys, zoneOptions(c));
+    const limit = c.maxCans === 'auto' ? 0 : Math.max(+c.maxCans, lys.length);
+    const cn = Zones.cans(zs, lys, limit, 6);
+    const N = G.W * G.H, byId = {};
+    for (const ly of lys) {
+      const z = zs[ly.id];
+      if (!z) continue;
+      const canOfZone = z.paints.map((_, k) => cn.item(ly.id, k)), area = {};
+      z.paints.forEach((_, k) => { area[canOfZone[k]] = (area[canOfZone[k]] || 0) + z.areas[k]; });
+      const list = Object.keys(area).map(Number).sort((a, b) => area[b] - area[a]);
+      let can = null;
+      if (z.zone && list.length > 1) { can = new Uint8Array(N); for (let i = 0; i < N; i++) can[i] = canOfZone[z.zone[i]]; }
+      byId[ly.id] = { can, list };
+    }
+    // Letters in the order you first pick the can up.
+    const cans = cn.list.map(cc => ({ rgb: cc.rgb, orig: hex(cc.rgb), hex: hex(cc.rgb), letter: '' }));
+    let n = 0;
+    for (const ly of lys) for (const k of (byId[ly.id] || { list: [] }).list) if (!cans[k].letter) cans[k].letter = String.fromCharCode(65 + n++);
+    return { cans, byId };
+  }
+  function applyCanOverrides(z) {
+    for (const cn of z.cans) { cn.hex = S.canOverride[cn.orig] || cn.orig; cn.rgb = rgbOf(cn.hex); }
+  }
+  // The cans a stencil is sprayed with, biggest zone first (sprayed through the whole stencil).
+  const layerCans = ly => (Z && Z.byId[ly.p.id] ? Z.byId[ly.p.id].list.map(k => Z.cans[k]) : [{ rgb: ly.p.rgb, hex: ly.p.hex, letter: '' }]);
+  // Paint showing at pixel i through stencil ly.
+  function paintAt(ly, i) {
+    const zb = Z && Z.byId[ly.p.id];
+    if (!zb) return ly.p.rgb;
+    return Z.cans[zb.can ? zb.can[i] : zb.list[0]].rgb;
+  }
+  // Masks for the extra cans of a stencil: a sheet laid over the stencil that opens only where
+  // that can goes. Its edges stay inside the can's zone, so the other zones stay covered.
+  function zoneMasks(ly, c, minPx) {
+    const zb = Z && Z.byId[ly.p.id];
+    if (!zb || !zb.can) return [];
+    const { W, H } = G, N = W * H, out = [];
+    for (const k of zb.list.slice(1)) {
+      const own = new Uint8Array(N), region = new Uint8Array(N);
+      // Only where this paint actually shows matters: the rest of the stencil's holes are
+      // covered by later, darker stencils anyway.
+      for (let i = 0; i < N; i++) { if (zb.can[i] === k) { region[i] = 1; if (ly.open[i] && solid[i] === ly.p.id) own[i] = 1; } }
+      let m = Stencil.dilate(own, W, H, 5 * G.ppm);
+      for (let i = 0; i < N; i++) m[i] &= region[i];
+      m = Stencil.close(m, W, H, 3 * G.ppm);
+      for (let i = 0; i < N; i++) m[i] = (m[i] & region[i]) | own[i];
+      m = Stencil.open(m, W, H, minPx / 2);
+      for (let i = 0; i < N; i++) m[i] |= own[i];
+      const cm = { ...c, bridgeMode: c.bridgeMode === 'keep' ? 'keep' : 'auto' };
+      const mk = { can: Z.cans[k], m, sheets: G.tiles.map(t => buildSheet(m, t, { actions: [] }, cm, Math.max(1.5, c.bridgeWidth * G.ppm), minPx, null)) };
+      out.push(mk);
+    }
+    return out;
+  }
+
   // ---------- layers ----------
   function buildLayers(c) {
     const { W, H } = G, N = W * H, K = S.palette.length;
@@ -319,6 +386,9 @@
           }
         }
       }
+      // Masks are only worked out when needed (painting steps, mask view, export).
+      let masks = null;
+      Object.defineProperty(ly, 'masks', { get: () => masks || (masks = zoneMasks(ly, c, minPx)) });
       return ly;
     });
   }
@@ -430,6 +500,9 @@
         if (outside) for (let i = 0; i < solid.length; i++) if (outside[i]) solid[i] = 255; // no paint where there's no photo
         keys.clean = kClean;
       }
+      const kZones = JSON.stringify([kClean, c.zones, c.maxCans, S.palette.map(p => [p.id, p.skip, p.pinned && p.hex])]);
+      if (kZones !== keys.zones) { Z = c.zones ? sprayZones(c, solid, S.palette) : null; keys.zones = kZones; }
+      if (Z) applyCanOverrides(Z);
       layers = buildLayers(c);
       $('exportZip').disabled = layers.length === 0; $('saveProject').disabled = false;
       render();
@@ -614,8 +687,8 @@
     const img = ctx.createImageData(W, H), d = img.data, cc = rgbOf(ctl().canvasColor);
     for (let i = 0; i < W * H; i++) { d[i * 4] = cc[0]; d[i * 4 + 1] = cc[1]; d[i * 4 + 2] = cc[2]; d[i * 4 + 3] = 255; }
     for (const ly of layers) {
-      const [r, g, b] = ly.p.rgb, o = ly.open;
-      for (let i = 0; i < W * H; i++) if (o[i]) { d[i * 4] = r; d[i * 4 + 1] = g; d[i * 4 + 2] = b; }
+      const o = ly.open;
+      for (let i = 0; i < W * H; i++) if (o[i]) { const q = paintAt(ly, i); d[i * 4] = q[0]; d[i * 4 + 1] = q[1]; d[i * 4 + 2] = q[2]; }
     }
     ctx.putImageData(img, 0, 0);
     base = img;
@@ -628,11 +701,15 @@
     const lum = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
     return lum > 140 ? [[62, 66, 74], [84, 89, 98]] : [[214, 218, 224], [190, 195, 203]];
   }
-  function stencilPixels(ly, d, W, H, showIssues) {
-    const [m0, m1] = sheetColors(ly.p.rgb), paint = ly.p.rgb, loose = showIssues && ly.loose;
+  // The stencil, its holes colored by the paint that goes through each part of it.
+  // mask (optional): a zone mask; then its holes are drawn in that mask's paint instead.
+  function stencilPixels(ly, d, W, H, showIssues, mask) {
+    const cans = layerCans(ly), dark = cans.reduce((s, c) => s + 0.299 * c.rgb[0] + 0.587 * c.rgb[1] + 0.114 * c.rgb[2], 0) / cans.length;
+    const [m0, m1] = sheetColors(mask ? mask.can.rgb : [dark, dark, dark]), loose = showIssues && ly.loose;
+    const open = mask ? mask.m : ly.open;
     for (let y = 0, i = 0; y < H; y++) {
       for (let x = 0; x < W; x++, i++) {
-        const c = showIssues && ly.bridges[i] ? BRIDGE : ly.open[i] ? paint : loose && ly.islands[i] ? ISLAND : (x + y) % 14 < 3 ? m1 : m0;
+        const c = showIssues && !mask && ly.bridges[i] ? BRIDGE : open[i] ? (mask ? mask.can.rgb : paintAt(ly, i)) : loose && !mask && ly.islands[i] ? ISLAND : (x + y) % 14 < 3 ? m1 : m0;
         d[i * 4] = c[0]; d[i * 4 + 1] = c[1]; d[i * 4 + 2] = c[2]; d[i * 4 + 3] = 255;
       }
     }
@@ -641,12 +718,12 @@
     const { W, H } = G;
     setSize(W, H);
     if (!line) {
-      const img = ctx.createImageData(W, H);
-      stencilPixels(ly, img.data, W, H, true);
+      const img = ctx.createImageData(W, H), mk = S.view.mask ? (ly.masks || [])[S.view.mask - 1] : null;
+      stencilPixels(ly, img.data, W, H, true, mk);
       base = img;
     }
     ctx.putImageData(base, 0, 0);
-    drawTileLines(`Stencil ${ly.index + 1}`);
+    drawTileLines(`Stencil ${ly.index + 1}${S.view.mask && ly.masks[S.view.mask - 1] ? ` mask ${ly.masks[S.view.mask - 1].can.letter}` : ''}`);
     if (line) {
       ctx.save();
       ctx.strokeStyle = 'rgba(240,160,32,.95)';
@@ -659,18 +736,19 @@
 
   // ---------- before / after: the same settings without marks and must-have colors ----------
   let alt = { key: null };
-  function paintImage(sol, pal, c) {
+  function paintImage(sol, pal, c, z) {
     const { W, H } = G, img = new ImageData(W, H), d = img.data, cc = rgbOf(c.canvasColor), byId = [];
     for (const p of pal) byId[p.id] = p.skip ? cc : p.rgb;
     for (let i = 0; i < W * H; i++) {
-      const col = (sol[i] !== 255 && byId[sol[i]]) || cc;
+      const id = sol[i], zb = z && id !== 255 && z.byId[id];
+      const col = zb ? z.cans[zb.can ? zb.can[i] : zb.list[0]].rgb : (id !== 255 && byId[id]) || cc;
       d[i * 4] = col[0]; d[i * 4 + 1] = col[1]; d[i * 4 + 2] = col[2]; d[i * 4 + 3] = 255;
     }
     return img;
   }
   function computeAlt(c) {
     const drop = $('cmpWhat').value, noMarks = drop !== 'pins', noPins = drop !== 'marks';
-    const key = JSON.stringify([keys.prep, drop, noPins ? 0 : [pinColors(), S.areaVersion, S.pins.map(p => !!p.areaUsed)], c.nColors, c.colorStyle, c.accuracy, c.minDetail, c.canvasColor]);
+    const key = JSON.stringify([keys.prep, drop, noPins ? 0 : [pinColors(), S.areaVersion, S.pins.map(p => !!p.areaUsed)], c.nColors, c.colorStyle, c.accuracy, c.minDetail, c.canvasColor, c.zones, c.maxCans]);
     if (alt.key === key) return alt;
     const sv = { imp, prep, bins, quant, at: S.autoTrace };
     try {
@@ -682,7 +760,7 @@
       if (!noPins) restrictPins(lab, quant, c, pinAreaMasks(quant));
       const sol = cleanLabels(lab, c.minDetail * G.ppm, quant.colors.length);
       if (outside) for (let i = 0; i < sol.length; i++) if (outside[i]) sol[i] = 255;
-      alt = { key, img: paintImage(sol, pal, c), n: pal.length };
+      alt = { key, img: paintImage(sol, pal, c, c.zones ? sprayZones(c, sol, pal) : null), n: pal.length };
     } finally {
       imp = sv.imp; prep = sv.prep; bins = sv.bins; quant = sv.quant; S.autoTrace = sv.at;
     }
@@ -709,7 +787,7 @@
   }
   function drawCompare() {
     const c = ctl();
-    const a = computeAlt(c), withImg = paintImage(solid, S.palette, c);
+    const a = computeAlt(c), withImg = paintImage(solid, S.palette, c, Z);
     // Region to show: the whole picture, or zoomed to the marked areas.
     let rx = 0, ry = 0, rw = G.W, rh = G.H;
     if (S.compareZoom && imp) {
@@ -749,9 +827,19 @@
   }
 
   // ---------- painting steps: every stencil in order, and the canvas after each coat ----------
+  // Every spray, in order: each stencil with its main can, then a mask for each extra can.
+  function sprays() {
+    const out = [];
+    layers.forEach(ly => {
+      const cans = layerCans(ly);
+      out.push({ ly, can: cans[0], mask: null, more: cans.length > 1 });
+      for (const mk of ly.masks || []) out.push({ ly, can: mk.can, mask: mk });
+    });
+    return out;
+  }
   function drawSteps() {
     // Pick the column count and thumbnail size that fill the window at full size, so text stays readable.
-    const n = layers.length, st = $('stage'), aw = st.clientWidth - 24, ah = st.clientHeight - 24, gap = 14, head = 54, ar = G.H / G.W;
+    const steps = sprays(), n = steps.length, st = $('stage'), aw = st.clientWidth - 24, ah = st.clientHeight - 24, gap = 14, head = 58, ar = G.H / G.W;
     let best = null;
     for (let cols = 1; cols <= Math.min(n, 4); cols++) {
       const rows = Math.ceil(n / cols);
@@ -769,25 +857,26 @@
     const ax = after.getContext('2d'), aimg = ax.createImageData(G.W, G.H), ad = aimg.data, cc = rgbOf(ctl().canvasColor);
     for (let i = 0; i < G.W * G.H; i++) { ad[i * 4] = cc[0]; ad[i * 4 + 1] = cc[1]; ad[i * 4 + 2] = cc[2]; ad[i * 4 + 3] = 255; }
     S.stepCards = [];
-    layers.forEach((ly, k) => {
+    steps.forEach((sp, k) => {
+      const { ly, can, mask } = sp;
       const x0 = gap + (k % cols) * (cardW + gap), y0 = gap + Math.floor(k / cols) * (cardH + gap);
       ctx.fillStyle = dark ? '#1e2126' : '#fff'; ctx.strokeStyle = dark ? '#30353d' : '#dde1e7'; ctx.lineWidth = 1;
       ctx.fillRect(x0, y0, cardW, cardH); ctx.strokeRect(x0 + 0.5, y0 + 0.5, cardW - 1, cardH - 1);
       const fs = clamp(Math.round(cardW / 24), 12, 17);
-      ctx.fillStyle = ly.p.hex; ctx.fillRect(x0 + gap, y0 + 12, fs + 6, fs + 6);
-      ctx.strokeStyle = 'rgba(128,128,128,.7)'; ctx.strokeRect(x0 + gap + 0.5, y0 + 12.5, fs + 5, fs + 5);
+      ctx.fillStyle = can.hex; ctx.fillRect(x0 + gap, y0 + 10, fs + 6, fs + 6);
+      ctx.strokeStyle = 'rgba(128,128,128,.7)'; ctx.strokeRect(x0 + gap + 0.5, y0 + 10.5, fs + 5, fs + 5);
       ctx.fillStyle = dark ? '#e7e9ed' : '#1d2129'; ctx.font = `bold ${fs}px system-ui`; ctx.textBaseline = 'middle';
-      ctx.fillText(`Step ${k + 1}: spray ${ly.p.hex}`, x0 + gap + fs + 14, y0 + 15 + fs / 2, cardW - 3 * gap - fs - 6);
-      stencilPixels(ly, d, G.W, G.H, false); fx.putImageData(img, 0, 0);
-      const o = ly.open, [r, g, b] = ly.p.rgb;
-      for (let i = 0; i < G.W * G.H; i++) if (o[i]) { ad[i * 4] = r; ad[i * 4 + 1] = g; ad[i * 4 + 2] = b; }
+      const name = can.letter ? `paint ${can.letter} (${can.hex})` : can.hex;
+      ctx.fillText(`${k + 1}. Stencil ${ly.index + 1}${mask ? ` + mask ${can.letter}` : ''}: spray ${name}`, x0 + gap + fs + 14, y0 + 13 + fs / 2, cardW - 3 * gap - fs - 6);
+      ctx.font = `${Math.max(11, fs - 4)}px system-ui`; ctx.fillStyle = dark ? '#9aa2ae' : '#5d6573';
+      ctx.fillText(mask ? `Leave stencil ${ly.index + 1} down. Lay this mask over it, spray, lift the mask.` : sp.more ? 'Spray through the whole stencil. The other colors go on top next.' : 'Spray through the whole stencil.', x0 + gap, y0 + 22 + fs, cardW - 2 * gap);
+      stencilPixels(ly, d, G.W, G.H, false, mask); fx.putImageData(img, 0, 0);
+      const o = ly.open, mm = mask && mask.m, [r, g, b] = can.rgb;
+      for (let i = 0; i < G.W * G.H; i++) if (o[i] && (!mm || mm[i])) { ad[i * 4] = r; ad[i * 4 + 1] = g; ad[i * 4 + 2] = b; }
       ax.putImageData(aimg, 0, 0);
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(full, x0 + gap, y0 + head, tw, th);
       ctx.drawImage(after, x0 + gap * 2 + tw, y0 + head, tw, th);
-      ctx.font = '12px system-ui'; ctx.fillStyle = dark ? '#9aa2ae' : '#5d6573'; ctx.textBaseline = 'bottom';
-      ctx.fillText('Stencil', x0 + gap, y0 + head - 3, tw);
-      ctx.fillText('After this coat', x0 + gap * 2 + tw, y0 + head - 3, tw);
       S.stepCards.push({ x: x0, y: y0, w: cardW, h: cardH, id: ly.p.id });
     });
   }
@@ -834,6 +923,10 @@
       auto: 'For reusable stencils (Mylar, stencil film). Bridges leave thin unpainted lines.',
       assist: 'For reusable stencils. Red pieces would fall out. Fix them on each Stencil tab.',
     }[c.bridgeMode];
+    $('cansRow').hidden = !c.zones;
+    $('zoneHint').textContent = c.zones
+      ? (Z ? `${Z.cans.filter(cn => cn.letter).length} paint cans. ` : '') + 'A stencil can be sprayed in more than one color: hair, skin and background often have the same brightness but different colors. Spray the main color through the whole stencil, then lay a simple cut mask over it for each other color.'
+      : 'Each stencil is sprayed in one color.';
     $('modeHint').textContent = c.layerMode === 'stacked'
       ? 'Each stencil also opens the areas of the darker colors that come after it, so layers overlap and small misalignments don\'t leave gaps. Best for spray paint.'
       : 'Each stencil only opens its own color. Fewer overspray layers, but you must line them up exactly.';
@@ -880,16 +973,24 @@
       if (ly && ly.loose) badge = `<span class="badge" title="Loose pieces that would fall out">${ly.loose} loose</span>`;
       else if (ly && ly.bridgeCount) badge = `<span class="badge ok" title="Bridges added automatically">${ly.bridgeCount} bridges</span>`;
       else if (ly && ly.pieces && ctl().bridgeMode === 'keep') badge = `<span class="badge info" title="Separate pieces the transfer tape holds in place">${ly.pieces} pieces</span>`;
+      const zb = Z && Z.byId[p.id];
+      const chips = zb ? zb.list.map(k => `<label class="can" title="Paint ${Z.cans[k].letter}: click to set the paint you have"><input type="color" data-can="${k}" value="${Z.cans[k].hex}">${Z.cans[k].letter}</label>`).join('') : '';
       li.innerHTML = `<span class="num">${num}</span>
-        <input type="color" value="${p.hex}" title="Your paint color">
+        ${zb ? `<span class="cans">${chips}</span>` : `<input type="color" value="${p.hex}" title="Your paint color">`}
         <span class="name">${p.skip ? 'bare canvas' : p.hex}${p.pinned ? ' <span title="Must-have color">📌</span>' : ''}</span>${badge}
         <label class="skip" title="Don't paint this color, leave the canvas bare"><input type="checkbox" ${p.skip ? 'checked' : ''}>skip</label>
         <button class="mv" title="Paint earlier">▲</button><button class="mv" title="Paint later">▼</button>`;
-      const [color, skip] = li.querySelectorAll('input');
+      const skip = li.querySelector('label.skip input');
       const [up, down] = li.querySelectorAll('.mv');
-      color.addEventListener('click', e => e.stopPropagation());
-      color.addEventListener('input', () => { p.hex = color.value; p.rgb = rgbOf(p.hex); renderTabs(); if (S.view.type === 'preview') drawPreview(); });
-      color.addEventListener('change', () => renderLayerList());
+      for (const color of li.querySelectorAll('input[type=color]')) {
+        color.addEventListener('click', e => e.stopPropagation());
+        color.addEventListener('input', () => {
+          if (color.dataset.can) { const cn = Z.cans[+color.dataset.can]; S.canOverride[cn.orig] = color.value; applyCanOverrides(Z); }
+          else { p.hex = color.value; p.rgb = rgbOf(p.hex); }
+          renderTabs(); if (S.view.type === 'preview') drawPreview(); else if (S.view.type !== 'photo') render();
+        });
+        color.addEventListener('change', () => { renderLayerList(); autosave(); });
+      }
       skip.parentElement.addEventListener('click', e => e.stopPropagation());
       skip.addEventListener('change', () => { p.skip = skip.checked; schedule(0); });
       const move = d => e => {
@@ -924,7 +1025,7 @@
     if (layers.length) add('Painting steps', { type: 'steps' });
     if (layers.length && (S.markVersion || S.pins.length)) add('Before / after', { type: 'compare' });
     else if (S.view.type === 'compare') S.view = { type: 'preview' };
-    layers.forEach((ly, k) => add(`Stencil ${k + 1}`, { type: 'layer', id: ly.p.id }, ly.p.hex));
+    layers.forEach((ly, k) => add(`Stencil ${k + 1}`, { type: 'layer', id: ly.p.id }, layerCans(ly)[0].hex));
   }
 
   function updateViewBar() {
@@ -954,7 +1055,7 @@
     }[S.tool];
     else if (v.type === 'preview') h = 'What the painted canvas will look like, including bridge gaps. Click a color to open its stencil.';
     else if (v.type === 'compare') h = 'Left: the same settings with that turned off. Right: what you have now. Pink outline = marked areas, numbered dots = must-have colors.';
-    else if (v.type === 'steps') h = 'Every stencil in spray order. Left: the stencil (color = holes you spray through). Right: the canvas after that coat. Click a step to open its stencil.';
+    else if (v.type === 'steps') h = 'Every spray in order. Left: the stencil or mask you lay down (color = where that paint goes through). Right: the canvas after that spray. Click a step to open its stencil.';
     let head = '';
     $('prevLayer').hidden = $('nextLayer').hidden = !isLayer;
     $('cmpZoom').hidden = v.type !== 'compare' || !imp;
@@ -962,8 +1063,14 @@
     $('cmpZoom').textContent = S.compareZoom ? 'Show whole picture' : 'Zoom to marked areas';
     if (isLayer) {
       const ly = layers.find(l => l.p.id === v.id);
-      head = `<span class="sw big" style="background:${ly.p.hex}"></span><b>Stencil ${ly.index + 1} of ${layers.length}: spray ${ly.p.hex}</b> `;
-      h = 'Color = holes you spray through. Hatched gray = stencil material (no paint).';
+      const cans = layerCans(ly), mk = S.view.mask ? (ly.masks || [])[S.view.mask - 1] : null;
+      const nm = cn => (cn.letter ? `${cn.letter} ${cn.hex}` : cn.hex);
+      head = cans.map(cn => `<span class="sw big" style="background:${cn.hex}"></span>`).join('') +
+        `<b>Stencil ${ly.index + 1} of ${layers.length}${mk ? `, mask ${mk.can.letter}` : ''}: spray ${mk ? nm(mk.can) : cans.map(nm).join(', ')}</b> `;
+      h = mk ? `Lay this mask over stencil ${ly.index + 1} after spraying ${nm(cans[0])}, then spray ${nm(mk.can)}. Color = where the mask is open.`
+        : cans.length > 1 ? `Color = holes, in the paint that goes through each part. Spray ${nm(cans[0])} through the whole stencil, then use the mask for each other color (buttons on the right).`
+          : 'Color = holes you spray through.';
+      h += ' Hatched gray = stencil material.';
       if (G.tiles.length > 1) h += ' Blue labels name each piece like its cut file.';
       if (ctl().bridgeMode === 'keep') h += ' Separate pieces stay on the transfer tape.';
       else h += ly.loose ? ' Red = loose pieces: drag across a gap to add a bridge, or click a red piece to let it fall out.'
@@ -972,6 +1079,19 @@
       $('clearEdits').disabled = !ly.p.actions.length;
       $('prevLayer').disabled = ly.index === 0;
       $('nextLayer').disabled = ly.index === layers.length - 1;
+    }
+    const mb = $('maskBtns');
+    mb.innerHTML = '';
+    const lyM = isLayer && layers.find(l => l.p.id === v.id);
+    const extra = lyM ? layerCans(lyM).slice(1) : [];
+    mb.hidden = !extra.length;
+    if (!mb.hidden) {
+      ['Stencil', ...extra.map(cn => `Mask ${cn.letter}`)].forEach((t, k) => {
+        const b = document.createElement('button');
+        b.className = 'btn small' + ((v.mask || 0) === k ? ' active' : ''); b.textContent = t;
+        b.addEventListener('click', () => { S.view = { type: 'layer', id: v.id, mask: k }; render(); });
+        mb.appendChild(b);
+      });
     }
     $('viewHint').innerHTML = head;
     $('viewHint').append(h);
@@ -1082,6 +1202,7 @@
       }
     } else if (v.type === 'layer') {
       const ly = layers.find(l => l.p.id === v.id);
+      if (v.mask) return;
       if (moved) {
         ly.p.actions.push({ type: 'bridge', x1: d.x0 / G.W, y1: d.y0 / G.H, x2: d.x1 / G.W, y2: d.y1 / G.H });
         schedule(0);
@@ -1096,18 +1217,23 @@
   });
 
   // ---------- export ----------
-  function sheetSVG(sh, ly, c) {
-    const k = 1 / G.ppm, w = sh.SW * k, h = sh.SH * k, n = Trace.num;
+  function sheetSVG(sh, ly, c, mk) {
+    const k = 1 / G.ppm, w = sh.SW * k, h = sh.SH * k, n = Trace.num, fill = mk ? mk.can.hex : layerCans(ly)[0].hex;
     const d = `M0 0H${n(w)}V${n(h)}H0Z` + Trace.maskToPath(sh.s, sh.SW, sh.SH, c.smoothCurves, k);
     return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${n(w)}mm" height="${n(h)}mm" viewBox="0 0 ${n(w)} ${n(h)}">
-<title>Stencil ${ly.index + 1} of ${layers.length} (${ly.p.hex})${G.tiles.length > 1 ? ` sheet row ${sh.t.r + 1} col ${sh.t.c + 1}` : ''}</title>
-<path fill="${ly.p.hex}" fill-rule="evenodd" stroke="#000000" stroke-width="0.2" d="${d}"/>
+<title>Stencil ${ly.index + 1} of ${layers.length}${mk ? ` mask ${mk.can.letter} (${mk.can.hex})` : ''}${G.tiles.length > 1 ? ` sheet row ${sh.t.r + 1} col ${sh.t.c + 1}` : ''}</title>
+<path fill="${fill}" fill-rule="evenodd" stroke="#000000" stroke-width="0.2" d="${d}"/>
 </svg>
 `;
   }
-  const fileName = (ly, sh) => `stencil${ly.index + 1}-of-${layers.length}_${ly.p.hex.slice(1)}` +
+  const fileName = (ly, sh, mk) => `stencil${ly.index + 1}-of-${layers.length}` + (mk ? `_mask${mk.can.letter}` : '') +
     (G.tiles.length > 1 ? `_row${sh.t.r + 1}-col${sh.t.c + 1}` : '') + '.svg';
+  // Every cut file of a stencil: its sheets, then its zone masks' sheets.
+  const layerFiles = (ly, c) => [
+    ...ly.sheets.map(sh => ({ name: fileName(ly, sh), svg: sheetSVG(sh, ly, c) })),
+    ...(ly.masks || []).flatMap(mk => mk.sheets.map(sh => ({ name: fileName(ly, sh, mk), svg: sheetSVG(sh, ly, c, mk) }))),
+  ];
 
   function download(blob, name) {
     const a = document.createElement('a');
@@ -1127,8 +1253,15 @@
       `Style: ${c.layerMode === 'stacked' ? 'stacked (each layer overlaps the next)' : 'separate (no overlap)'}`,
       `Canvas color (not painted): ${c.canvasColor}`,
       ...S.palette.filter(p => p.skip).map(p => `Left as bare canvas: ${p.hex}`),
-      '', 'PAINT ORDER (let each coat dry before the next):',
-      ...layers.map((ly, k) => `  ${k + 1}. ${ly.p.hex}   ${ly.sheets.map(s => fileName(ly, s)).join(', ')}`),
+      ...(Z ? ['', 'PAINTS (one can each):', ...Z.cans.filter(cn => cn.letter).sort((a, b) => (a.letter < b.letter ? -1 : 1)).map(cn => `  ${cn.letter}: ${cn.hex}`)] : []),
+      '', 'SPRAY ORDER (let each coat dry before the next):',
+      ...sprays().map((sp, k) => {
+        const nm = sp.can.letter ? `paint ${sp.can.letter} (${sp.can.hex})` : sp.can.hex;
+        return sp.mask
+          ? `  ${k + 1}. Leave stencil ${sp.ly.index + 1} down, lay mask ${sp.can.letter} over it, spray ${nm}, lift the mask.   ${sp.mask.sheets.map(s => fileName(sp.ly, s, sp.mask)).join(', ')}`
+          : `  ${k + 1}. Stencil ${sp.ly.index + 1}: spray ${nm} through the whole stencil.   ${sp.ly.sheets.map(s => fileName(sp.ly, s)).join(', ')}`;
+      }),
+      Z && layers.some(l => layerCans(l).length > 1) ? '  Masks: cut them from paper, card or cheap vinyl. Line them up by the same + marks as the stencils.' : null,
       '', 'CRICUT DESIGN SPACE',
       '  Upload each SVG (Upload > Upload Image). Check the size matches the sheet size above before cutting.',
       '  The outer rectangle is the sheet edge; everything inside is cut out.',
@@ -1147,7 +1280,7 @@
     setStatus('Making cut files…');
     await new Promise(r => setTimeout(r, 30));
     const c = ctl(), enc = new TextEncoder(), files = [];
-    for (const ly of layers) for (const sh of ly.sheets) files.push({ name: fileName(ly, sh), data: enc.encode(sheetSVG(sh, ly, c)) });
+    for (const ly of layers) for (const f of layerFiles(ly, c)) files.push({ name: f.name, data: enc.encode(f.svg) });
     files.push({ name: 'paint-guide.txt', data: enc.encode(guideText(c)) });
     const prevView = S.view;
     S.view = { type: 'preview' }; drawPreview();
@@ -1163,10 +1296,11 @@
     const ly = layers.find(l => l.p.id === S.view.id);
     if (!ly) return;
     const c = ctl();
-    if (ly.sheets.length === 1) download(new Blob([sheetSVG(ly.sheets[0], ly, c)], { type: 'image/svg+xml' }), fileName(ly, ly.sheets[0]));
+    const fl = layerFiles(ly, c);
+    if (fl.length === 1) download(new Blob([fl[0].svg], { type: 'image/svg+xml' }), fl[0].name);
     else {
       const enc = new TextEncoder();
-      download(Zip.make(ly.sheets.map(sh => ({ name: fileName(ly, sh), data: enc.encode(sheetSVG(sh, ly, c)) }))), `stencil${ly.index + 1}.zip`);
+      download(Zip.make(fl.map(f => ({ name: f.name, data: enc.encode(f.svg) }))), `stencil${ly.index + 1}.zip`);
     }
   });
   const undo = () => { const ly = S.view.type === 'layer' && layers.find(l => l.p.id === S.view.id); if (ly && ly.p.actions.length) { ly.p.actions.pop(); schedule(0); } };
@@ -1188,7 +1322,7 @@
     const img = new Image();
     if (fromUrl) img.crossOrigin = 'anonymous'; // needed so the page may read the pixels
     img.onload = async () => {
-      S.img = img; S.imgId++; S.palette = []; S.pins = []; S.view = { type: 'photo' };
+      S.img = img; S.imgId++; S.palette = []; S.pins = []; S.canOverride = {}; S.view = { type: 'photo' };
       S.name = name || 'stencil'; S.imgBlob = blob || null;
       const sc = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
       S.mark = document.createElement('canvas');
@@ -1235,7 +1369,7 @@
     const settings = {};
     for (const el of panelFields()) settings[el.id] = el.type === 'checkbox' ? el.checked : el.value;
     return {
-      app: 'StencilMaker', version: 1, name: S.name, settings, crop: S.crop,
+      app: 'StencilMaker', version: 1, name: S.name, settings, crop: S.crop, canOverride: S.canOverride,
       pins: S.pins.map(p => ({ u: p.u, v: p.v, area: p.areaUsed && p.area ? p.area.toDataURL('image/png') : null })),
       palette: S.palette.map(p => ({ origRgb: p.origRgb, rgb: p.rgb, hex: p.hex, L: p.L, skip: p.skip, actions: p.actions })),
     };
@@ -1255,6 +1389,7 @@
   }
   async function applyProject(pj) {
     if (pj.crop) S.crop = pj.crop;
+    S.canOverride = pj.canOverride || {};
     S.pins = (pj.pins || []).map(p => ({ u: p.u, v: p.v }));
     for (const [i, p] of (pj.pins || []).entries()) {
       if (!p.area) continue;

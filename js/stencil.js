@@ -328,5 +328,5 @@ const Stencil = (() => {
     return chosen.length;
   }
 
-  return { open, close, modeFilter, mergeSmall, findPieces, dropPieces, thickLine, autoBridge };
+  return { open, close, dilate, modeFilter, mergeSmall, findPieces, dropPieces, thickLine, autoBridge };
 })();

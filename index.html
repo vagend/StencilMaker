@@ -64,6 +64,11 @@
           <option value="value" selected>Realistic: light → shadow</option>
           <option value="color">Photo colors (pop art)</option>
         </select></div>
+      <div class="row"><label for="sprayZones">Colors per stencil</label>
+        <select id="sprayZones"><option value="on" selected>Several (spray zones)</option><option value="off">One paint per stencil</option></select></div>
+      <div class="row" id="cansRow"><label for="maxCans">Paint cans</label>
+        <select id="maxCans"><option value="auto" selected>As many as needed</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option><option>11</option><option>12</option><option>13</option><option>14</option><option>15</option><option>16</option><option>17</option><option>18</option><option>19</option><option>20</option></select></div>
+      <p class="hint" id="zoneHint"></p>
       <div class="row"><label>Must-have colors</label><div id="pins" class="pins"></div></div>
       <p class="hint">On the <b>Photo</b> tab, use <b>Pick must-have color</b> on a color you want for sure (skin, eyes, a logo…). It gets its own layer, even with few layers. Use <b>Mark important</b> to paint over the parts that matter most.</p>
       <div class="row"><label for="layerMode">Layering</label>
@@ -130,6 +135,7 @@
       <label id="cmpWrap" class="brush" hidden>Compare without
         <select id="cmpWhat"><option value="both">marks &amp; must-have colors</option><option value="marks">marked areas only</option><option value="pins">must-have colors only</option></select></label>
       <button id="cmpZoom" class="btn small" hidden></button>
+      <span id="maskBtns" class="tools" hidden></span>
       <span class="spacer"></span>
       <button id="undo" class="btn small">Undo</button>
       <button id="clearEdits" class="btn small">Clear my fixes</button>
@@ -140,6 +146,7 @@
 <script src="js/quantize.js"></script>
 <script src="js/filters.js"></script>
 <script src="js/stencil.js"></script>
+<script src="js/zones.js"></script>
 <script src="js/trace.js"></script>
 <script src="js/zip.js"></script>
 <script src="js/app.js"></script>
