@@ -21,8 +21,6 @@ leaves your computer (no uploads, no account).
    darkest, which is the order you spray them.
    - **Must-have colors**: on the Photo tab, click a color you want for sure (skin, eyes, a
      logo). It gets its own layer even with very few layers, in either style.
-   - **Shading: Dots** blends paints with printed-style dots for in-between tones, so fewer
-     layers look more like the photo. Every dot is a hole to weed out after cutting.
    - Click a color swatch to set it to the paint you actually have.
    - Tick **skip** for a color that should stay bare canvas, like a white background.
    - Use ▲▼ to change the paint order.
@@ -76,7 +74,7 @@ leaves your computer (no uploads, no account).
 
 Plain HTML/CSS/JavaScript with no build step and no dependencies:
 
-- `js/quantize.js`: photo-matched colors (weighted k-means in Lab color space, must-have colors, dot-mix assignment)
+- `js/quantize.js`: photo-matched colors (weighted k-means in Lab color space, must-have colors)
 - `js/filters.js`: edge-preserving smoothing (Kuwahara)
 - `js/stencil.js`: cleanup, loose-piece detection, automatic bridges
 - `js/trace.js`: pixel mask → smooth SVG cut paths

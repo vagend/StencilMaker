@@ -26,7 +26,7 @@
   };
   let outside = null; // working pixels the photo doesn't cover (bare canvas), or null
   let imp = null; // important areas in working pixels (1 = important), or null if none
-  let G = null, prep = null, bins = null, quant = null, V = null, solid = null, layers = [];
+  let G = null, prep = null, bins = null, quant = null, labels = null, solid = null, layers = [];
   const keys = {};
 
   // ---------- helpers ----------
@@ -44,7 +44,6 @@
       height: Math.max(0.5, +$('height').value || 1),
       mat: $('mat').value, margin: Math.max(0.1, +$('margin').value || 1),
       nColors: $('nColors').value, accuracy: +$('accuracy').value, colorStyle: $('colorStyle').value,
-      shading: $('shading').value, dotSpacing: +$('dotSpacing').value,
       layerMode: $('layerMode').value,
       canvasColor: $('canvasColor').value,
       minDetail: +$('minDetail').value, bridgeWidth: +$('bridgeWidth').value,
@@ -175,7 +174,7 @@
   }
 
   // Must-have colors with a painted area are only used inside it. Pixels outside that ended
-  // up with that paint (alone or in a dot mix) get the best look that doesn't use it.
+  // up with that paint get the closest other paint.
   let areaMasks = null; // [{ id: palette id, m: mask }] for must-have colors that have an area
   function pinAreaMasks(q) {
     const pinIds = [];
@@ -188,73 +187,30 @@
     }
     return out.length ? out : null;
   }
-  function restrictPins(labels, list, q, c, masks) {
+  function restrictPins(labels, q, c, masks) {
     if (!masks) return;
-    const hw = c.colorStyle === 'value' ? 0.35 : 1, pen = penalties(list);
-    const labs = list.map(v => v.lab || Quant.rgbToLab(q.colors[v.a]));
-    const uses = masks.map(({ id }) => list.map(v => v.a === id || v.b === id));
+    const hw = c.colorStyle === 'value' ? 0.35 : 1, labs = q.colors.map(Quant.rgbToLab), K = labs.length;
     for (let i = 0; i < labels.length; i++) {
-      let banned = 0;
-      masks.forEach((mk, k) => { if (!mk.m[i] && uses[k][labels[i]]) banned = 1; });
+      let banned = false;
+      for (const mk of masks) if (!mk.m[i] && labels[i] === mk.id) banned = true;
       if (!banned) continue;
       const j = bins.pixSlot[i], L = bins.lab[j * 3], A = bins.lab[j * 3 + 1], B = bins.lab[j * 3 + 2];
       let best = -1, bs = Infinity;
-      for (let v = 0; v < list.length; v++) {
-        let ok = true;
-        for (let k = 0; k < masks.length; k++) if (!masks[k].m[i] && uses[k][v]) { ok = false; break; }
-        if (!ok) continue;
+      for (let v = 0; v < K; v++) {
+        if (masks.some(mk => !mk.m[i] && mk.id === v)) continue;
         const dl = (L - labs[v][0]) * 1.3, da = A - labs[v][1], db = B - labs[v][2];
-        const sc = Math.sqrt(dl * dl + hw * hw * (da * da + db * db)) + pen[v];
+        const sc = Math.sqrt(dl * dl + hw * hw * (da * da + db * db));
         if (sc < bs) { bs = sc; best = v; }
       }
       if (best >= 0) labels[i] = best;
     }
   }
 
-  // Dot sizes that can actually be cut: every dot at least the smallest detail across, and
-  // every gap between dots too. Returns the dot coverage levels (fraction of area) to use.
-  function dotLevels(c) {
-    if (c.shading !== 'dots') return [];
-    const P = c.dotSpacing, m = c.minDetail * 1.3;
-    const rMin = m / 2, rMax = (P - m) / 2;
-    const tMin = Math.PI * rMin * rMin / (P * P), tMax = Math.PI * rMax * rMax / (P * P);
-    const lo = Math.max(tMin * 1.25, 0.05);
-    if (tMax < lo * 1.6) return [];
-    return [lo, lo + (tMax - lo) / 3, lo + (tMax - lo) * 2 / 3, tMax].map(t => Math.round(t * 1000) / 1000);
-  }
-
-  // Every look a region can have: one solid paint, or a paint (or bare canvas) with dots of a
-  // paint that is sprayed later. Dots are always holes in the later stencil, so they never
-  // make loose pieces.
-  function virtualColors(c, levels, palette, visible) {
-    const order = palette.filter(p => !p.skip);
-    const list = palette.map(p => ({ a: p.id, b: -1, t: 0, lab: Quant.rgbToLab(visible(p)) }));
-    for (const pa of palette) {
-      const ra = pa.skip ? -1 : order.indexOf(pa), A = Quant.rgbToLin(visible(pa));
-      for (const pb of order) {
-        if (order.indexOf(pb) <= ra) continue;
-        const B = Quant.rgbToLin(pb.rgb);
-        for (const t of levels) {
-          if (list.length >= 255) break;
-          const la = Quant.rgbToLab(visible(pa)), lb = Quant.rgbToLab(pb.rgb);
-          const hueJump = Math.hypot(la[1] - lb[1], la[2] - lb[2]);
-          list.push({
-            a: pa.id, b: pb.id, t, pen: DOT_HUE_PENALTY * t * hueJump + DOT_BASE_PENALTY,
-            lab: Quant.linToLab(A[0] * (1 - t) + B[0] * t, A[1] * (1 - t) + B[1] * t, A[2] * (1 - t) + B[2] * t),
-          });
-        }
-      }
-    }
-    return list;
-  }
-
-  const DOT_HUE_PENALTY = 0.6, DOT_BASE_PENALTY = 1.5; // in ΔE; see virtualColors
-  const penalties = list => Float32Array.from(list, v => v.pen || 0);
   const ACCURACY = [15, 12, 10, 8, 6.5];
   const IMPORTANT_WEIGHT = 8; // an important pixel counts like 8 ordinary ones when picking colors // average color difference (ΔE) allowed, rough → very high
 
   // Picks the paint colors. With "Auto" it tries 2, 3, 4… layers and keeps the first count
-  // that matches the photo well enough (counting what dot shading adds).
+  // that matches the photo well enough.
   const VALUE_ACCURACY = [7, 5.5, 4.2, 3.3, 2.6]; // average brightness difference allowed (realistic style)
   function chooseColors(c, pins) {
     if (c.colorStyle === 'value') {
@@ -272,17 +228,12 @@
       return q;
     }
     if (c.nColors !== 'auto') return Quant.cluster(bins, Math.max(+c.nColors, pins.length), pins);
-    const levels = dotLevels(c), target = ACCURACY[c.accuracy - 1];
+    const target = ACCURACY[c.accuracy - 1];
     S.autoTrace = [];
     let q = null, prev = null;
     for (let k = Math.max(2, pins.length); k <= 10; k++) {
       q = Quant.cluster(bins, k, pins);
       q.score = q.error;
-      if (levels.length) {
-        const pal = q.colors.map((rgb, id) => ({ id, rgb, L: q.lightness[id], skip: false })).sort((a, b) => b.L - a.L);
-        const vl = virtualColors(c, levels, pal, p => p.rgb);
-        q.score = Quant.assign(bins, vl.map(v => v.lab), penalties(vl)).error;
-      }
       S.autoTrace.push([k, +q.score.toFixed(2)]);
       if (q.score <= target) break;
       // One more layer that improves the match by less than 4% isn't worth cutting and spraying.
@@ -290,22 +241,6 @@
       prev = q;
     }
     return q;
-  }
-
-  // Final paint color of every pixel: the region's base paint, or the dot paint where a dot
-  // of the dot grid (rotated 45°, like print) falls.
-  function renderDots(L, list, spacingPx) {
-    const { W, H } = G, out = new Uint8Array(W * H), k = Math.SQRT1_2 / spacingPx;
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        const i = y * W + x, v = list[L[i]];
-        if (v.b < 0) { out[i] = v.a; continue; }
-        const u = (x + y + 1) * k, w = (x - y) * k;
-        const fu = u - Math.floor(u) - 0.5, fw = w - Math.floor(w) - 0.5;
-        out[i] = fu * fu + fw * fw < v.t / Math.PI ? v.b : v.a;
-      }
-    }
-    return out;
   }
 
   // New color groups after re-matching: keep the user's color choices, skips and fixes
@@ -337,14 +272,12 @@
     S.palette = fresh;
   }
 
-  // Removes speckle. Dot-shaded areas must be big enough to hold a real patch of dots
-  // (about 2 × 2 dots); smaller ones join their neighbor, so shading looks smooth, not scattered.
-  function cleanLabels(L0, minPx, list, spacingPx) {
-    const K = list.length, r = minPx >= 5 ? 2 : 1;
+  // Removes speckle: regions smaller than the smallest detail join their neighbor.
+  function cleanLabels(L0, minPx, K) {
+    const r = minPx >= 5 ? 2 : 1;
     const L = Stencil.modeFilter(L0, G.W, G.H, r, K);
     if (imp) for (let i = 0; i < L.length; i++) if (imp[i]) L[i] = L0[i]; // no speckle filter on important areas
-    const solidMin = Math.max(4, Math.round(minPx * minPx * 1.5)), dotMin = Math.round((2 * spacingPx) ** 2);
-    const minArea = Int32Array.from(list, v => (v.b < 0 ? solidMin : Math.max(solidMin, dotMin)));
+    const minArea = Math.max(4, Math.round(minPx * minPx * 1.5));
     Stencil.mergeSmall(L, G.W, G.H, minArea, K, imp);
     Stencil.mergeSmall(L, G.W, G.H, minArea, K, imp);
     return L;
@@ -481,28 +414,19 @@
         bins = Quant.makeBins(prep, G.W * G.H, imp, IMPORTANT_WEIGHT, outside);
         keys.prep = kPrep; keys.quant = null;
       }
-      const pins = pinColors(), levels = dotLevels(c);
-      const kQuant = JSON.stringify([kPrep, c.nColors, c.colorStyle, pins, c.nColors === 'auto' ? [c.accuracy, levels] : 0]);
+      const pins = pinColors();
+      const kQuant = JSON.stringify([kPrep, c.nColors, c.colorStyle, pins, c.nColors === 'auto' ? c.accuracy : 0]);
       if (kQuant !== keys.quant) { quant = chooseColors(c, pins); updatePalette(quant); keys.quant = kQuant; keys.assign = null; }
-      const kAssign = JSON.stringify([kQuant, levels, levels.length ? [S.palette.map(p => [p.id, p.skip, p.rgb]), c.canvasColor] : 0, S.areaVersion, S.pins.map(p => !!p.areaUsed)]);
+      const kAssign = JSON.stringify([kQuant, S.areaVersion, S.pins.map(p => !!p.areaUsed)]);
       if (kAssign !== keys.assign) {
-        if (levels.length) {
-          const canvasRgb = rgbOf(c.canvasColor);
-          V = virtualColors(c, levels, S.palette, p => (p.skip ? canvasRgb : p.rgb));
-          // Realistic style: match brightness first, hue only a little.
-          V.labels = Quant.toPixels(bins, Quant.assign(bins, V.map(v => v.lab), penalties(V), c.colorStyle === 'value' ? 0.35 : 1).binLabel);
-        } else {
-          V = quant.colors.map((_, id) => ({ a: id, b: -1, t: 0 }));
-          V.labels = Quant.toPixels(bins, quant.binLabel);
-        }
+        labels = Quant.toPixels(bins, quant.binLabel);
         areaMasks = pinAreaMasks(quant);
-        restrictPins(V.labels, V, quant, c, areaMasks);
+        restrictPins(labels, quant, c, areaMasks);
         keys.assign = kAssign; keys.clean = null;
       }
-      const kClean = JSON.stringify([kAssign, c.minDetail, c.dotSpacing]);
+      const kClean = JSON.stringify([kAssign, c.minDetail]);
       if (kClean !== keys.clean) {
-        const cl = cleanLabels(V.labels, c.minDetail * G.ppm, V, c.dotSpacing * G.ppm);
-        solid = renderDots(cl, V, c.dotSpacing * G.ppm);
+        solid = cleanLabels(labels, c.minDetail * G.ppm, quant.colors.length);
         if (outside) for (let i = 0; i < solid.length; i++) if (outside[i]) solid[i] = 255; // no paint where there's no photo
         keys.clean = kClean;
       }
@@ -513,7 +437,6 @@
       const sheets = G.tiles.length;
       let msg = `${layers.length} stencil${layers.length === 1 ? '' : 's'}`;
       if (c.nColors === 'auto') msg += ` (auto)`;
-      if (c.shading === 'dots' && !levels.length) msg += ' · dots off: spacing too small for the smallest detail';
       if (sheets > 1) msg += ` × ${sheets} sheets each`;
       if (loose) msg += ` · ${loose} loose piece${loose === 1 ? '' : 's'} to fix (red)`;
       msg += ` · ${Math.round(performance.now() - t0)} ms`;
@@ -747,7 +670,7 @@
   }
   function computeAlt(c) {
     const drop = $('cmpWhat').value, noMarks = drop !== 'pins', noPins = drop !== 'marks';
-    const key = JSON.stringify([keys.prep, drop, noPins ? 0 : [pinColors(), S.areaVersion, S.pins.map(p => !!p.areaUsed)], c.nColors, c.colorStyle, c.accuracy, c.shading, c.dotSpacing, c.minDetail, c.canvasColor]);
+    const key = JSON.stringify([keys.prep, drop, noPins ? 0 : [pinColors(), S.areaVersion, S.pins.map(p => !!p.areaUsed)], c.nColors, c.colorStyle, c.accuracy, c.minDetail, c.canvasColor]);
     if (alt.key === key) return alt;
     const sv = { imp, prep, bins, quant, at: S.autoTrace };
     try {
@@ -755,17 +678,9 @@
       if (noMarks) { imp = null; prep = prepare(c); bins = Quant.makeBins(prep, G.W * G.H, null, 1, outside); }
       quant = chooseColors(c, pins);
       const pal = quant.colors.map((rgb, id) => ({ id, rgb, L: quant.lightness[id], skip: false })).sort((a, b) => b.L - a.L);
-      const levels = dotLevels(c);
-      let list, labels;
-      if (levels.length) {
-        list = virtualColors(c, levels, pal, p => p.rgb);
-        labels = Quant.toPixels(bins, Quant.assign(bins, list.map(v => v.lab), penalties(list), c.colorStyle === 'value' ? 0.35 : 1).binLabel);
-      } else {
-        list = quant.colors.map((_, id) => ({ a: id, b: -1, t: 0 }));
-        labels = Quant.toPixels(bins, quant.binLabel);
-      }
-      if (!noPins) restrictPins(labels, list, quant, c, pinAreaMasks(quant));
-      const sol = renderDots(cleanLabels(labels, c.minDetail * G.ppm, list, c.dotSpacing * G.ppm), list, c.dotSpacing * G.ppm);
+      const lab = Quant.toPixels(bins, quant.binLabel);
+      if (!noPins) restrictPins(lab, quant, c, pinAreaMasks(quant));
+      const sol = cleanLabels(lab, c.minDetail * G.ppm, quant.colors.length);
       if (outside) for (let i = 0; i < sol.length; i++) if (outside[i]) sol[i] = 255;
       alt = { key, img: paintImage(sol, pal, c), n: pal.length };
     } finally {
@@ -906,7 +821,7 @@
       const o = el.parentElement.querySelector('output');
       if (!o) continue;
       const v = +el.value;
-      o.textContent = ['minDetail', 'bridgeWidth', 'dotSpacing'].includes(el.id) ? v.toFixed(1) + ' mm'
+      o.textContent = ['minDetail', 'bridgeWidth'].includes(el.id) ? v.toFixed(1) + ' mm'
         : el.id === 'saturation' ? v + '%'
         : el.id === 'accuracy' ? ['rough', 'fair', 'good', 'high', 'very high'][v - 1] : String(v);
     }
@@ -919,11 +834,6 @@
       auto: 'For reusable stencils (Mylar, stencil film). Bridges leave thin unpainted lines.',
       assist: 'For reusable stencils. Red pieces would fall out. Fix them on each Stencil tab.',
     }[c.bridgeMode];
-    $('dotRow').hidden = $('dotHint').hidden = c.shading !== 'dots';
-    const lv = dotLevels(c);
-    $('dotHint').textContent = lv.length
-      ? `Blends paints with dots ${(c.minDetail * 1.3).toFixed(1)}–${(c.dotSpacing - c.minDetail * 1.3).toFixed(1)} mm across, like a printed photo. Looks best from a few feet away. Wider spacing gives more shades but coarser dots. Every dot is a hole to pop out after cutting.`
-      : 'Dot spacing must be at least about 3× the smallest detail. Dots are off.';
     $('modeHint').textContent = c.layerMode === 'stacked'
       ? 'Each stencil also opens the areas of the darker colors that come after it, so layers overlap and small misalignments don\'t leave gaps. Best for spray paint.'
       : 'Each stencil only opens its own color. Fewer overspray layers, but you must line them up exactly.';
@@ -979,8 +889,7 @@
       const [up, down] = li.querySelectorAll('.mv');
       color.addEventListener('click', e => e.stopPropagation());
       color.addEventListener('input', () => { p.hex = color.value; p.rgb = rgbOf(p.hex); renderTabs(); if (S.view.type === 'preview') drawPreview(); });
-      // With dot shading, which paint mix best matches each area depends on the real paint colors.
-      color.addEventListener('change', () => { if (ctl().shading === 'dots') schedule(0); else renderLayerList(); });
+      color.addEventListener('change', () => renderLayerList());
       skip.parentElement.addEventListener('click', e => e.stopPropagation());
       skip.addEventListener('change', () => { p.skip = skip.checked; schedule(0); });
       const move = d => e => {
@@ -1228,7 +1137,7 @@
       '    Line up each later stencil\'s + marks over those before spraying.',
       '  - Light, even coats from about 8-12 in away. Repositionable spray adhesive on the back stops paint creeping under.',
       c.bridgeMode === 'keep'
-        ? '  - Cut from adhesive stencil vinyl. Weed out every cut-out area (and dot), put transfer tape over the stencil, lay it on the canvas lining up the + marks, rub it down, peel the tape off, spray, then peel the stencil. Let paint dry before the next layer.'
+        ? '  - Cut from adhesive stencil vinyl. Weed out every cut-out area, put transfer tape over the stencil, lay it on the canvas lining up the + marks, rub it down, peel the tape off, spray, then peel the stencil. Let paint dry before the next layer.'
         : '  - Bridges leave thin unpainted lines. Touch them up with a brush, or shift the stencil slightly and spray again.',
     ];
     return lines.filter(l => l !== null).join('\n') + '\n';
@@ -1512,7 +1421,6 @@
     if (el.closest('#layerList')) continue;
     if (el.id === 'canvasColor') {
       el.addEventListener('input', () => { if (!S.img) return; if (S.view.type === 'preview') drawPreview(); else if (S.view.type === 'photo') drawPhoto(); });
-      el.addEventListener('change', () => { if (ctl().shading === 'dots') schedule(0); }); // dots over bare canvas
       continue;
     }
     el.addEventListener('input', () => { updateSideInfo(); schedule(); });
@@ -1525,7 +1433,7 @@
     updateSideInfo(); schedule();
   });
   window.addEventListener('resize', () => { if (!S.img) return; if (S.view.type === 'steps') drawSteps(); else if (S.view.type === 'compare') drawCompare(); fitCanvas(); });
-  window.StencilApp = { S, makeProject, openProject, get layers() { return layers; }, get G() { return G; }, loadFile, exportZip, sheetSVG, guideText, ctl };
+  window.StencilApp = { get dbg() { return { solid, prep, bins, quant, imp, outside, keys }; }, S, makeProject, openProject, get layers() { return layers; }, get G() { return G; }, loadFile, exportZip, sheetSVG, guideText, ctl };
   updateSideInfo();
   offerResume();
 })();

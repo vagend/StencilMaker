@@ -16,7 +16,6 @@ const Quant = (() => {
     return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
   }
   const rgbToLab = rgb => linToLab(LIN[clamp8(rgb[0])], LIN[clamp8(rgb[1])], LIN[clamp8(rgb[2])]);
-  const rgbToLin = rgb => [LIN[clamp8(rgb[0])], LIN[clamp8(rgb[1])], LIN[clamp8(rgb[2])]];
   function clamp8(v) { return v < 0 ? 0 : v > 255 ? 255 : Math.round(v); }
 
   function mulberry32(a) {
@@ -216,29 +215,6 @@ const Quant = (() => {
     return { binLabel, colors, lightness, pinned, error: err / Math.max(1e-9, tot), k: K };
   }
 
-  // Assigns every bin to the best of a list of target colors (given as Lab triples).
-  // penalty (optional): extra cost per target, in ΔE units, added to its color difference.
-  // Returns { binLabel, error }.
-  // hueWeight (optional, default 1): below 1, brightness matters more than hue.
-  function assign(bins, targets, penalty, hueWeight = 1) {
-    const { m, lab, count } = bins, k = targets.length, C = new Float32Array(k * 3), hw = hueWeight * hueWeight;
-    targets.forEach((t, i) => { C[i * 3] = t[0]; C[i * 3 + 1] = t[1]; C[i * 3 + 2] = t[2]; });
-    const pen = penalty || new Float32Array(k);
-    const binLabel = new Uint8Array(m);
-    let err = 0, tot = 0;
-    for (let j = 0; j < m; j++) {
-      let best = 0, bs = Infinity, be = 0;
-      for (let c = 0; c < k; c++) {
-        const dl = (lab[j * 3] - C[c * 3]) * LW, da = lab[j * 3 + 1] - C[c * 3 + 1], db = lab[j * 3 + 2] - C[c * 3 + 2];
-        const e = Math.sqrt(dl * dl + hw * (da * da + db * db)), sc = e + pen[c];
-        if (sc < bs) { bs = sc; best = c; be = e; }
-      }
-      binLabel[j] = best;
-      err += be * count[j]; tot += count[j];
-    }
-    return { binLabel, error: err / tot };
-  }
-
   // Per-pixel labels from per-bin labels.
   function toPixels(bins, binLabel) {
     const out = new Uint8Array(bins.n), ps = bins.pixSlot;
@@ -246,5 +222,5 @@ const Quant = (() => {
     return out;
   }
 
-  return { makeBins, cluster, valueBands, valueBandsPinned, assign, toPixels, rgbToLab, rgbToLin, linToLab };
+  return { makeBins, cluster, valueBands, valueBandsPinned, toPixels, rgbToLab };
 })();
