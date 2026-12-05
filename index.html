@@ -116,6 +116,12 @@
         <button class="btn small" data-tool="mark">Mark important</button>
         <button class="btn small" data-tool="erase">Erase marks</button>
         <button class="btn small" data-tool="color">Pick must-have color</button>
+        <button class="btn small" data-tool="area" title="Paint where a must-have color may be used">Color area</button>
+        <span id="areaWrap" class="tools" hidden>
+          <label class="brush">for color <select id="areaPin"></select></label>
+          <label class="brush"><input type="checkbox" id="areaErase">erase</label>
+          <button id="clearArea" class="btn small" title="Use this color everywhere again">Use everywhere</button>
+        </span>
         <span id="sizeWrap" class="tools">
           <label class="brush">Size <input type="range" id="photoSize" min="-330" max="250" value="0"></label>
           <output id="photoSizeOut" class="brush"></output>

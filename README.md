@@ -14,6 +14,7 @@ leaves your computer (no uploads, no account).
    - **Move / size photo**: the white box is your canvas. Drag the photo to move it; drag a yellow corner, scroll, or use the **Size** slider to make it bigger or smaller. **Fit whole photo** shrinks it so all of it is on the canvas; **Fill canvas** covers the canvas edge to edge. Canvas the photo doesn't cover stays bare (no paint).
    - **Mark important**: paint over what matters most (a face, hands, the guitar). Those areas get priority for colors and keep more detail. **Erase marks** undoes painting.
    - **Pick must-have color**: click a color that must get its own layer.
+   - **Color area**: paint where a must-have color may be used (say, red only on the guitar). Outside that area it isn't used. **Use everywhere** removes the area.
 5. **Style**: *Realistic* splits the picture into light-to-shadow layers, each painted in the photo's own color at that brightness. This looks most like the photo. *Photo colors* gives a bolder pop-art look.
 6. **Layers**: *Auto* uses the fewest layers that match the photo at the **Color accuracy** you
    pick, or choose a number yourself. Colors are matched to the photo and sorted lightest to

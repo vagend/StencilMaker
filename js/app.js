@@ -21,6 +21,8 @@
     tool: 'crop', // Photo tab tool: crop | mark | erase | color
     mark: null,  // canvas (photo display size): painted "important" areas
     markVersion: 0,
+    areaVersion: 0, // bumps when a must-have color's area is painted
+    areaPin: 0,  // which must-have color the Color area tool paints for
   };
   let outside = null; // working pixels the photo doesn't cover (bare canvas), or null
   let imp = null; // important areas in working pixels (1 = important), or null if none
@@ -131,12 +133,16 @@
   // Important areas (painted on the Photo tab) in working pixels, or null if none.
   function importantMask() {
     if (!S.mark || !S.markVersion) return null;
+    return paintedMask(S.mark);
+  }
+  // A painted overlay canvas (photo display size) as a 0/1 mask in working pixels, or null if empty.
+  function paintedMask(src) {
     const cr = S.crop;
     const pr = photoInWork(cr);
     const cv = document.createElement('canvas');
     cv.width = G.W; cv.height = G.H;
     const x = cv.getContext('2d', { willReadFrequently: true });
-    x.drawImage(S.mark, pr.x, pr.y, pr.w, pr.h);
+    x.drawImage(src, pr.x, pr.y, pr.w, pr.h);
     const a = x.getImageData(0, 0, G.W, G.H).data, m = new Uint8Array(G.W * G.H);
     let any = 0;
     for (let i = 0; i < m.length; i++) if (a[i * 4 + 3] > 64) { m[i] = 1; any++; }
@@ -150,7 +156,7 @@
     const out = [], rad = Math.max(2, Math.round(G.ppm));
     for (const pin of S.pins) {
       const sx = pin.u * S.img.naturalWidth, sy = pin.v * S.img.naturalHeight;
-      pin.rgb = null;
+      pin.rgb = null; pin.slot = -1;
       if (sx < cr.x || sy < cr.y || sx >= cr.x + cr.w || sy >= cr.y + cr.h) continue;
       const wx = Math.floor((sx - cr.x) / cr.w * G.W), wy = Math.floor((sy - cr.y) / cr.h * G.H);
       const sum = [0, 0, 0];
@@ -162,9 +168,47 @@
         }
       }
       pin.rgb = sum.map(v => Math.round(v / n));
+      pin.slot = out.length;
       out.push(pin.rgb);
     }
     return out;
+  }
+
+  // Must-have colors with a painted area are only used inside it. Pixels outside that ended
+  // up with that paint (alone or in a dot mix) get the best look that doesn't use it.
+  let areaMasks = null; // [{ id: palette id, m: mask }] for must-have colors that have an area
+  function pinAreaMasks(q) {
+    const pinIds = [];
+    q.pinned.forEach((f, id) => { if (f) pinIds.push(id); });
+    const out = [];
+    for (const pin of S.pins) {
+      if (!pin.area || !pin.areaUsed || pin.slot < 0 || pinIds[pin.slot] === undefined) continue;
+      const m = paintedMask(pin.area);
+      if (m) out.push({ id: pinIds[pin.slot], m });
+    }
+    return out.length ? out : null;
+  }
+  function restrictPins(labels, list, q, c, masks) {
+    if (!masks) return;
+    const hw = c.colorStyle === 'value' ? 0.35 : 1, pen = penalties(list);
+    const labs = list.map(v => v.lab || Quant.rgbToLab(q.colors[v.a]));
+    const uses = masks.map(({ id }) => list.map(v => v.a === id || v.b === id));
+    for (let i = 0; i < labels.length; i++) {
+      let banned = 0;
+      masks.forEach((mk, k) => { if (!mk.m[i] && uses[k][labels[i]]) banned = 1; });
+      if (!banned) continue;
+      const j = bins.pixSlot[i], L = bins.lab[j * 3], A = bins.lab[j * 3 + 1], B = bins.lab[j * 3 + 2];
+      let best = -1, bs = Infinity;
+      for (let v = 0; v < list.length; v++) {
+        let ok = true;
+        for (let k = 0; k < masks.length; k++) if (!masks[k].m[i] && uses[k][v]) { ok = false; break; }
+        if (!ok) continue;
+        const dl = (L - labs[v][0]) * 1.3, da = A - labs[v][1], db = B - labs[v][2];
+        const sc = Math.sqrt(dl * dl + hw * hw * (da * da + db * db)) + pen[v];
+        if (sc < bs) { bs = sc; best = v; }
+      }
+      if (best >= 0) labels[i] = best;
+    }
   }
 
   // Dot sizes that can actually be cut: every dot at least the smallest detail across, and
@@ -440,7 +484,7 @@
       const pins = pinColors(), levels = dotLevels(c);
       const kQuant = JSON.stringify([kPrep, c.nColors, c.colorStyle, pins, c.nColors === 'auto' ? [c.accuracy, levels] : 0]);
       if (kQuant !== keys.quant) { quant = chooseColors(c, pins); updatePalette(quant); keys.quant = kQuant; keys.assign = null; }
-      const kAssign = JSON.stringify([kQuant, levels, levels.length ? [S.palette.map(p => [p.id, p.skip, p.rgb]), c.canvasColor] : 0]);
+      const kAssign = JSON.stringify([kQuant, levels, levels.length ? [S.palette.map(p => [p.id, p.skip, p.rgb]), c.canvasColor] : 0, S.areaVersion, S.pins.map(p => !!p.areaUsed)]);
       if (kAssign !== keys.assign) {
         if (levels.length) {
           const canvasRgb = rgbOf(c.canvasColor);
@@ -451,6 +495,8 @@
           V = quant.colors.map((_, id) => ({ a: id, b: -1, t: 0 }));
           V.labels = Quant.toPixels(bins, quant.binLabel);
         }
+        areaMasks = pinAreaMasks(quant);
+        restrictPins(V.labels, V, quant, c, areaMasks);
         keys.assign = kAssign; keys.clean = null;
       }
       const kClean = JSON.stringify([kAssign, c.minDetail, c.dotSpacing]);
@@ -548,7 +594,8 @@
     ctx.fillStyle = c.canvasColor; ctx.fillRect(L.pad, L.pad, L.cw, L.ch);
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(S.img, ph.x, ph.y, ph.w, ph.h);
-    if (S.mark && S.markVersion) { ctx.globalAlpha = 0.45; ctx.drawImage(S.mark, ph.x, ph.y, ph.w, ph.h); ctx.globalAlpha = 1; }
+    if (S.mark && S.markVersion && S.tool !== 'area') { ctx.globalAlpha = 0.45; ctx.drawImage(S.mark, ph.x, ph.y, ph.w, ph.h); ctx.globalAlpha = 1; }
+    if (S.tool === 'area') S.pins.forEach((pin, i) => { if (pin.area && pin.areaUsed) drawArea(pin, ph, i === S.areaPin); });
     // Dim what falls off the canvas.
     ctx.fillStyle = 'rgba(30,32,36,.62)';
     ctx.beginPath(); ctx.rect(0, 0, L.W, L.H); ctx.rect(L.pad, L.pad, L.cw, L.ch); ctx.fill('evenodd');
@@ -566,6 +613,18 @@
     ctx.restore();
     drawPins(ph);
     if (!tmpCrop) syncPhotoSize();
+  }
+  // A must-have color's area: stripes in its color and white, so it shows on any photo.
+  function drawArea(pin, ph, current) {
+    const t = document.createElement('canvas'); t.width = pin.area.width; t.height = pin.area.height;
+    const x = t.getContext('2d'), st = document.createElement('canvas'); st.width = st.height = 16;
+    const sx = st.getContext('2d');
+    sx.fillStyle = '#fff'; sx.fillRect(0, 0, 16, 16);
+    sx.strokeStyle = pin.rgb ? hex(pin.rgb) : '#888'; sx.lineWidth = 6;
+    sx.beginPath(); sx.moveTo(-4, 20); sx.lineTo(20, -4); sx.moveTo(-4, 4); sx.lineTo(4, -4); sx.moveTo(12, 20); sx.lineTo(20, 12); sx.stroke();
+    x.fillStyle = x.createPattern(st, 'repeat'); x.fillRect(0, 0, t.width, t.height);
+    x.globalCompositeOperation = 'destination-in'; x.drawImage(pin.area, 0, 0);
+    ctx.globalAlpha = current ? 0.7 : 0.3; ctx.drawImage(t, ph.x, ph.y, ph.w, ph.h); ctx.globalAlpha = 1;
   }
   // Photo tab size readout and slider (100% = the photo just covers the canvas).
   function syncPhotoSize(cr = S.crop) {
@@ -688,7 +747,7 @@
   }
   function computeAlt(c) {
     const drop = $('cmpWhat').value, noMarks = drop !== 'pins', noPins = drop !== 'marks';
-    const key = JSON.stringify([keys.prep, drop, noPins ? 0 : pinColors(), c.nColors, c.colorStyle, c.accuracy, c.shading, c.dotSpacing, c.minDetail, c.canvasColor]);
+    const key = JSON.stringify([keys.prep, drop, noPins ? 0 : [pinColors(), S.areaVersion, S.pins.map(p => !!p.areaUsed)], c.nColors, c.colorStyle, c.accuracy, c.shading, c.dotSpacing, c.minDetail, c.canvasColor]);
     if (alt.key === key) return alt;
     const sv = { imp, prep, bins, quant, at: S.autoTrace };
     try {
@@ -705,6 +764,7 @@
         list = quant.colors.map((_, id) => ({ a: id, b: -1, t: 0 }));
         labels = Quant.toPixels(bins, quant.binLabel);
       }
+      if (!noPins) restrictPins(labels, list, quant, c, pinAreaMasks(quant));
       const sol = renderDots(cleanLabels(labels, c.minDetail * G.ppm, list, c.dotSpacing * G.ppm), list, c.dotSpacing * G.ppm);
       if (outside) for (let i = 0; i < sol.length; i++) if (outside[i]) sol[i] = 255;
       alt = { key, img: paintImage(sol, pal, c), n: pal.length };
@@ -882,9 +942,11 @@
     S.pins.forEach((pin, i) => {
       const chip = document.createElement('span');
       chip.className = 'pin';
-      chip.innerHTML = `<span class="sw" style="background:${pin.rgb ? hex(pin.rgb) : '#888'}"></span>${i + 1}<button title="Remove this must-have color">×</button>`;
+      chip.innerHTML = `<span class="sw" style="background:${pin.rgb ? hex(pin.rgb) : '#888'}"></span>${i + 1}${pin.areaUsed ? ' <span title="Only used in its painted area">(area only)</span>' : ''}<button title="Remove this must-have color">×</button>`;
       chip.querySelector('button').addEventListener('click', () => {
         S.pins.splice(i, 1);
+        if (S.areaPin >= i && S.areaPin > 0) S.areaPin--;
+        S.areaVersion++;
         if (S.view.type === 'photo') drawPhoto();
         renderPins(); schedule(0);
       });
@@ -961,7 +1023,16 @@
     $('undo').hidden = $('clearEdits').hidden = $('downloadLayer').hidden = !isLayer;
     $('photoTools').hidden = v.type !== 'photo';
     for (const b of document.querySelectorAll('#photoTools [data-tool]')) b.classList.toggle('active', b.dataset.tool === S.tool);
-    $('brushWrap').hidden = S.tool !== 'mark' && S.tool !== 'erase';
+    $('brushWrap').hidden = !['mark', 'erase', 'area'].includes(S.tool);
+    $('areaWrap').hidden = S.tool !== 'area';
+    if (S.tool === 'area') {
+      if (S.areaPin >= S.pins.length) S.areaPin = Math.max(0, S.pins.length - 1);
+      const sel = $('areaPin');
+      sel.innerHTML = S.pins.length ? S.pins.map((p, i) => `<option value="${i}">${i + 1}${p.rgb ? ' ' + hex(p.rgb) : ''}</option>`).join('') : '<option>none yet</option>';
+      sel.value = String(S.areaPin);
+      const pin = S.pins[S.areaPin];
+      $('clearArea').disabled = !(pin && pin.areaUsed);
+    }
     $('sizeWrap').hidden = S.tool !== 'crop';
     $('clearMarks').disabled = !S.markVersion;
     let h = '';
@@ -969,7 +1040,8 @@
       crop: 'Drag the photo to move it. Drag a yellow corner, scroll, or use the slider to size it. Anything off the canvas is cut away; canvas the photo doesn\'t cover stays bare.',
       mark: 'Paint over the parts that matter most (face, hands, guitar). They get priority for colors and keep more detail.',
       erase: 'Paint to remove important-area marks.',
-      color: 'Click a color that must get its own layer.',
+      color: 'Click a color that must get its own layer. To use it only in one spot (say, red only on the guitar), then use Color area.',
+      area: 'Paint where this must-have color may be used. Outside the painted area it isn\'t used. A color with no area painted is used everywhere.',
     }[S.tool];
     else if (v.type === 'preview') h = 'What the painted canvas will look like, including bridge gaps. Click a color to open its stencil.';
     else if (v.type === 'compare') h = 'Left: the same settings with that turned off. Right: what you have now. Pink outline = marked areas, numbered dots = must-have colors.';
@@ -1004,7 +1076,8 @@
   };
   // Photo tab: what a drag does depends on the tool and, for Move / size, where it starts.
   function photoDragStart(p) {
-    if (S.tool === 'mark' || S.tool === 'erase') { paintMark(p, p); return 'paint'; }
+    if (S.tool === 'area' && !S.pins[S.areaPin]) { setStatus('Pick a must-have color first (Pick must-have color), then paint where it may be used.'); return 'none'; }
+    if (S.tool === 'mark' || S.tool === 'erase' || S.tool === 'area') { paintMark(p, p); return 'paint'; }
     if (S.tool !== 'crop') return 'click';
     const L = photoLayout(), hs = handleSize() * 1.3, cs = photoCorners(L.photo);
     drag.L = L; drag.crop = { ...S.crop };
@@ -1026,11 +1099,18 @@
     const px = d.dx > 0 ? d.ax : d.ax - pw, py = d.dy > 0 ? d.ay : d.ay - ph;
     return limitCrop(cropFromPhoto(L, px, py, pw));
   }
+  const paintDone = () => { if (S.tool === 'area') S.areaVersion++; else S.markVersion++; };
   function paintMark(a, b) {
-    const ph = photoLayout().photo, m = S.mark.getContext('2d'), sc = S.mark.width / ph.w;
+    let target = S.mark, erase = S.tool === 'erase';
+    if (S.tool === 'area') {
+      const pin = S.pins[S.areaPin];
+      if (!pin.area) { pin.area = document.createElement('canvas'); pin.area.width = S.mark.width; pin.area.height = S.mark.height; }
+      pin.areaUsed = true; target = pin.area; erase = $('areaErase').checked;
+    }
+    const ph = photoLayout().photo, m = target.getContext('2d'), sc = target.width / ph.w;
     const mx = q => (q.x - ph.x) * sc, my = q => (q.y - ph.y) * sc;
     m.save();
-    m.globalCompositeOperation = S.tool === 'erase' ? 'destination-out' : 'source-over';
+    m.globalCompositeOperation = erase ? 'destination-out' : 'source-over';
     m.strokeStyle = 'rgb(255,40,90)'; m.lineCap = 'round';
     m.lineWidth = +$('brushSize').value * cssToCanvas() * sc;
     m.beginPath(); m.moveTo(mx(a), my(a)); m.lineTo(mx(b) + 0.01, my(b)); m.stroke();
@@ -1059,7 +1139,7 @@
     const photo = S.view.type === 'photo';
     drag.x1 = photo ? p.x : clamp(p.x, 0, canvas.width); drag.y1 = photo ? p.y : clamp(p.y, 0, canvas.height);
     if (photo) {
-      if (drag.mode === 'paint') { paintMark(prev, { x: drag.x1, y: drag.y1 }); S.markVersion = S.markVersion || 1; drawPhoto(); }
+      if (drag.mode === 'paint') { paintMark(prev, { x: drag.x1, y: drag.y1 }); if (S.tool !== 'area') S.markVersion = S.markVersion || 1; drawPhoto(); }
       else if (drag.mode === 'move' || drag.mode === 'resize') { const cr = dragCrop(drag); drawPhoto(cr); syncPhotoSize(cr); }
     } else if (S.view.type === 'layer') {
       drawLayer(layers.find(l => l.p.id === S.view.id), drag);
@@ -1067,14 +1147,15 @@
   });
   // Never let the browser's own drag-and-drop take over a drag on the picture.
   canvas.addEventListener('dragstart', e => e.preventDefault());
-  canvas.addEventListener('pointercancel', () => { if (drag && drag.mode === 'paint') { S.markVersion++; schedule(0); } drag = null; if (S.img) render(); });
+  canvas.addEventListener('pointercancel', () => { if (drag && drag.mode === 'paint') { paintDone(); schedule(0); } drag = null; if (S.img) render(); });
   canvas.addEventListener('pointerup', e => {
     if (!drag) return;
     const d = drag; drag = null;
     const moved = Math.hypot(e.clientX - d.cx, e.clientY - d.cy) > 5;
     const v = S.view;
     if (v.type === 'photo') {
-      if (d.mode === 'paint') { S.markVersion++; drawPhoto(); updateViewBar(); schedule(0); return; }
+      if (d.mode === 'paint') { paintDone(); drawPhoto(); updateViewBar(); renderPins(); schedule(0); return; }
+      if (d.mode === 'none') return;
       if (d.mode === 'click') { if (!moved) { const ph = photoLayout().photo; addPin((d.x0 - ph.x) / ph.w, (d.y0 - ph.y) / ph.h); } return; }
       if (!moved) { drawPhoto(); return; }
       S.crop = dragCrop(d);
@@ -1246,7 +1327,7 @@
     for (const el of panelFields()) settings[el.id] = el.type === 'checkbox' ? el.checked : el.value;
     return {
       app: 'StencilMaker', version: 1, name: S.name, settings, crop: S.crop,
-      pins: S.pins.map(p => ({ u: p.u, v: p.v })),
+      pins: S.pins.map(p => ({ u: p.u, v: p.v, area: p.areaUsed && p.area ? p.area.toDataURL('image/png') : null })),
       palette: S.palette.map(p => ({ origRgb: p.origRgb, rgb: p.rgb, hex: p.hex, L: p.L, skip: p.skip, actions: p.actions })),
     };
   }
@@ -1266,6 +1347,15 @@
   async function applyProject(pj) {
     if (pj.crop) S.crop = pj.crop;
     S.pins = (pj.pins || []).map(p => ({ u: p.u, v: p.v }));
+    for (const [i, p] of (pj.pins || []).entries()) {
+      if (!p.area) continue;
+      const im = new Image();
+      await new Promise(r => { im.onload = im.onerror = r; im.src = p.area; });
+      if (!im.width) continue;
+      const a = document.createElement('canvas'); a.width = S.mark.width; a.height = S.mark.height;
+      a.getContext('2d').drawImage(im, 0, 0, a.width, a.height);
+      S.pins[i].area = a; S.pins[i].areaUsed = true;
+    }
     S.palette = (pj.palette || []).map((p, id) => ({ ...p, id, actions: p.actions || [] }));
     if (pj.mark) {
       const m = new Image();
@@ -1358,6 +1448,14 @@
   for (const b of document.querySelectorAll('#photoTools [data-tool]')) {
     b.addEventListener('click', () => { S.tool = b.dataset.tool; canvas.style.cursor = 'crosshair'; if (S.img && S.view.type === 'photo') drawPhoto(); updateViewBar(); });
   }
+  $('areaPin').addEventListener('change', e => { S.areaPin = +e.target.value || 0; drawPhoto(); updateViewBar(); });
+  $('clearArea').addEventListener('click', () => {
+    const pin = S.pins[S.areaPin];
+    if (!pin || !pin.area) return;
+    pin.area.getContext('2d').clearRect(0, 0, pin.area.width, pin.area.height);
+    pin.areaUsed = false; S.areaVersion++;
+    drawPhoto(); updateViewBar(); renderPins(); schedule(0);
+  });
   $('clearMarks').addEventListener('click', () => {
     if (!S.mark) return;
     S.mark.getContext('2d').clearRect(0, 0, S.mark.width, S.mark.height);
