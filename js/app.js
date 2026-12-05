@@ -214,12 +214,12 @@
   const VALUE_ACCURACY = [7, 5.5, 4.2, 3.3, 2.6]; // average brightness difference allowed (realistic style)
   function chooseColors(c, pins) {
     if (c.colorStyle === 'value') {
-      // Realistic: brightness steps. Must-have colors don't apply here.
-      if (c.nColors !== 'auto') return Quant.valueBands(bins, +c.nColors);
+      // Realistic: brightness steps, plus a layer for each must-have color.
+      if (c.nColors !== 'auto') return Quant.valueBandsPinned(bins, Math.max(+c.nColors, pins.length + 1), pins);
       S.autoTrace = [];
       let q = null, prev = null;
-      for (let k = 2; k <= 10; k++) {
-        q = Quant.valueBands(bins, k);
+      for (let k = Math.max(2, pins.length + 2); k <= Math.max(10, pins.length + 2); k++) {
+        q = Quant.valueBandsPinned(bins, k, pins);
         S.autoTrace.push([k, +q.error.toFixed(2)]);
         if (q.error <= VALUE_ACCURACY[c.accuracy - 1]) break;
         if (prev && prev.error - q.error < 0.04 * prev.error) { q = prev; break; }
@@ -461,7 +461,7 @@
         keys.clean = kClean;
       }
       layers = buildLayers(c);
-      $('exportZip').disabled = layers.length === 0;
+      $('exportZip').disabled = layers.length === 0; $('saveProject').disabled = false;
       render();
       const loose = layers.reduce((n, l) => n + l.loose, 0);
       const sheets = G.tiles.length;
@@ -472,6 +472,7 @@
       if (loose) msg += ` · ${loose} loose piece${loose === 1 ? '' : 's'} to fix (red)`;
       msg += ` · ${Math.round(performance.now() - t0)} ms`;
       setStatus(msg);
+      autosave();
     } catch (e) {
       console.error(e);
       setStatus('Something went wrong: ' + e.message);
@@ -492,6 +493,7 @@
     if (v.type === 'layer' && !layers.find(l => l.p.id === v.id)) S.view = { type: 'preview' };
     if (S.view.type === 'photo') drawPhoto();
     else if (S.view.type === 'preview') drawPreview();
+    else if (S.view.type === 'steps') drawSteps();
     else drawLayer(layers.find(l => l.p.id === S.view.id));
     updateViewBar(); // first: the bar's height decides how much room the picture has
     fitCanvas();
@@ -637,19 +639,31 @@
     drawTileLines();
   }
 
+  // Stencil material is drawn hatched, in a gray that contrasts with the paint, so the holes
+  // (shown in the paint color) stand out.
+  function sheetColors(rgb) {
+    const lum = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+    return lum > 140 ? [[62, 66, 74], [84, 89, 98]] : [[214, 218, 224], [190, 195, 203]];
+  }
+  function stencilPixels(ly, d, W, H, showIssues) {
+    const [m0, m1] = sheetColors(ly.p.rgb), paint = ly.p.rgb, loose = showIssues && ly.loose;
+    for (let y = 0, i = 0; y < H; y++) {
+      for (let x = 0; x < W; x++, i++) {
+        const c = showIssues && ly.bridges[i] ? BRIDGE : ly.open[i] ? paint : loose && ly.islands[i] ? ISLAND : (x + y) % 14 < 3 ? m1 : m0;
+        d[i * 4] = c[0]; d[i * 4 + 1] = c[1]; d[i * 4 + 2] = c[2]; d[i * 4 + 3] = 255;
+      }
+    }
+  }
   function drawLayer(ly, line) {
     const { W, H } = G;
     setSize(W, H);
     if (!line) {
-      const img = ctx.createImageData(W, H), d = img.data;
-      for (let i = 0; i < W * H; i++) {
-        const c = ly.bridges[i] ? BRIDGE : ly.open[i] ? OPEN : ly.islands[i] && ly.loose ? ISLAND : SHEET;
-        d[i * 4] = c[0]; d[i * 4 + 1] = c[1]; d[i * 4 + 2] = c[2]; d[i * 4 + 3] = 255;
-      }
+      const img = ctx.createImageData(W, H);
+      stencilPixels(ly, img.data, W, H, true);
       base = img;
     }
     ctx.putImageData(base, 0, 0);
-    drawTileLines();
+    drawTileLines(`Stencil ${ly.index + 1}`);
     if (line) {
       ctx.save();
       ctx.strokeStyle = 'rgba(240,160,32,.95)';
@@ -660,7 +674,51 @@
     }
   }
 
-  function drawTileLines() {
+  // ---------- painting steps: every stencil in order, and the canvas after each coat ----------
+  function drawSteps() {
+    // Pick the column count and thumbnail size that fill the window at full size, so text stays readable.
+    const n = layers.length, st = $('stage'), aw = st.clientWidth - 24, ah = st.clientHeight - 24, gap = 14, head = 54, ar = G.H / G.W;
+    let best = null;
+    for (let cols = 1; cols <= Math.min(n, 4); cols++) {
+      const rows = Math.ceil(n / cols);
+      const byW = ((aw - gap * (cols + 1)) / cols - gap * 3) / 2, byH = ((ah - gap * (rows + 1)) / rows - head - gap) / ar;
+      const tw = Math.floor(Math.min(byW, byH));
+      if (!best || tw > best.tw) best = { cols, rows, tw };
+    }
+    const { cols, rows } = best, tw = Math.max(90, best.tw), th = Math.round(tw * ar), cardW = tw * 2 + gap * 3, cardH = th + head + gap;
+    setSize(cols * cardW + gap * (cols + 1), rows * cardH + gap * (rows + 1));
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+    ctx.fillStyle = dark ? '#15171b' : '#f4f5f7'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const full = document.createElement('canvas'); full.width = G.W; full.height = G.H;
+    const fx = full.getContext('2d'), img = fx.createImageData(G.W, G.H), d = img.data;
+    const after = document.createElement('canvas'); after.width = G.W; after.height = G.H;
+    const ax = after.getContext('2d'), aimg = ax.createImageData(G.W, G.H), ad = aimg.data, cc = rgbOf(ctl().canvasColor);
+    for (let i = 0; i < G.W * G.H; i++) { ad[i * 4] = cc[0]; ad[i * 4 + 1] = cc[1]; ad[i * 4 + 2] = cc[2]; ad[i * 4 + 3] = 255; }
+    S.stepCards = [];
+    layers.forEach((ly, k) => {
+      const x0 = gap + (k % cols) * (cardW + gap), y0 = gap + Math.floor(k / cols) * (cardH + gap);
+      ctx.fillStyle = dark ? '#1e2126' : '#fff'; ctx.strokeStyle = dark ? '#30353d' : '#dde1e7'; ctx.lineWidth = 1;
+      ctx.fillRect(x0, y0, cardW, cardH); ctx.strokeRect(x0 + 0.5, y0 + 0.5, cardW - 1, cardH - 1);
+      const fs = clamp(Math.round(cardW / 24), 12, 17);
+      ctx.fillStyle = ly.p.hex; ctx.fillRect(x0 + gap, y0 + 12, fs + 6, fs + 6);
+      ctx.strokeStyle = 'rgba(128,128,128,.7)'; ctx.strokeRect(x0 + gap + 0.5, y0 + 12.5, fs + 5, fs + 5);
+      ctx.fillStyle = dark ? '#e7e9ed' : '#1d2129'; ctx.font = `bold ${fs}px system-ui`; ctx.textBaseline = 'middle';
+      ctx.fillText(`Step ${k + 1}: spray ${ly.p.hex}`, x0 + gap + fs + 14, y0 + 15 + fs / 2, cardW - 3 * gap - fs - 6);
+      stencilPixels(ly, d, G.W, G.H, false); fx.putImageData(img, 0, 0);
+      const o = ly.open, [r, g, b] = ly.p.rgb;
+      for (let i = 0; i < G.W * G.H; i++) if (o[i]) { ad[i * 4] = r; ad[i * 4 + 1] = g; ad[i * 4 + 2] = b; }
+      ax.putImageData(aimg, 0, 0);
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(full, x0 + gap, y0 + head, tw, th);
+      ctx.drawImage(after, x0 + gap * 2 + tw, y0 + head, tw, th);
+      ctx.font = '12px system-ui'; ctx.fillStyle = dark ? '#9aa2ae' : '#5d6573'; ctx.textBaseline = 'bottom';
+      ctx.fillText('Stencil', x0 + gap, y0 + head - 3, tw);
+      ctx.fillText('After this coat', x0 + gap * 2 + tw, y0 + head - 3, tw);
+      S.stepCards.push({ x: x0, y: y0, w: cardW, h: cardH, id: ly.p.id });
+    });
+  }
+
+  function drawTileLines(label) {
     if (G.tiles.length < 2) return;
     ctx.save();
     ctx.strokeStyle = 'rgba(46,107,230,.9)'; ctx.lineWidth = Math.max(1.5, G.W / 500); ctx.setLineDash([10, 7]);
@@ -669,7 +727,18 @@
       if (t.c > 0) { ctx.moveTo(t.sx0 - G.mp, 0); ctx.lineTo(t.sx0 - G.mp, G.H); }
       if (t.r > 0) { ctx.moveTo(0, t.sy0 - G.mp); ctx.lineTo(G.W, t.sy0 - G.mp); }
     }
-    ctx.stroke(); ctx.restore();
+    ctx.stroke();
+    if (label) {
+      // Name each piece the way its cut file is named (…_row1-col2.svg).
+      const fs = Math.max(14, Math.round(G.W / 45));
+      ctx.setLineDash([]); ctx.font = `bold ${fs}px system-ui`; ctx.textBaseline = 'top';
+      for (const t of G.tiles) {
+        const txt = `${label} · row ${t.r + 1}, col ${t.c + 1}`, w = ctx.measureText(txt).width + fs;
+        ctx.fillStyle = 'rgba(46,107,230,.92)'; ctx.fillRect(t.x0 + fs / 2, t.y0 + fs / 2, w, fs * 1.6);
+        ctx.fillStyle = '#fff'; ctx.fillText(txt, t.x0 + fs, t.y0 + fs * 0.8);
+      }
+    }
+    ctx.restore();
   }
 
   // ---------- side panel ----------
@@ -782,6 +851,7 @@
     };
     add('Photo', { type: 'photo' });
     add('Painted preview', { type: 'preview' });
+    if (layers.length) add('Painting steps', { type: 'steps' });
     layers.forEach((ly, k) => add(`Stencil ${k + 1}`, { type: 'layer', id: ly.p.id }, ly.p.hex));
   }
 
@@ -801,16 +871,24 @@
       color: 'Click a color that must get its own layer.',
     }[S.tool];
     else if (v.type === 'preview') h = 'What the painted canvas will look like, including bridge gaps. Click a color to open its stencil.';
-    else {
+    else if (v.type === 'steps') h = 'Every stencil in spray order. Left: the stencil (color = holes you spray through). Right: the canvas after that coat. Click a step to open its stencil.';
+    let head = '';
+    $('prevLayer').hidden = $('nextLayer').hidden = !isLayer;
+    if (isLayer) {
       const ly = layers.find(l => l.p.id === v.id);
-      h = 'Gray = stencil sheet, white = cut out (paint goes through)';
-      if (ctl().bridgeMode === 'keep') h += '. Separate pieces stay on the transfer tape, so nothing needs bridges.';
-      else h += ly.loose ? ', red = loose pieces. Drag across a gap to add a bridge, or click a red piece to let it fall out (paint over it).'
-        : ', orange = bridges. Drag across a gap to add your own bridge, or click a bridged piece to let it fall out instead.';
+      head = `<span class="sw big" style="background:${ly.p.hex}"></span><b>Stencil ${ly.index + 1} of ${layers.length}: spray ${ly.p.hex}</b> `;
+      h = 'Color = holes you spray through. Hatched gray = stencil material (no paint).';
+      if (G.tiles.length > 1) h += ' Blue labels name each piece like its cut file.';
+      if (ctl().bridgeMode === 'keep') h += ' Separate pieces stay on the transfer tape.';
+      else h += ly.loose ? ' Red = loose pieces: drag across a gap to add a bridge, or click a red piece to let it fall out.'
+        : ' Orange = bridges: drag across a gap to add your own, or click a bridged piece to let it fall out instead.';
       $('undo').disabled = !ly.p.actions.length;
       $('clearEdits').disabled = !ly.p.actions.length;
+      $('prevLayer').disabled = ly.index === 0;
+      $('nextLayer').disabled = ly.index === layers.length - 1;
     }
-    $('viewHint').textContent = h;
+    $('viewHint').innerHTML = head;
+    $('viewHint').append(h);
   }
 
   // ---------- mouse ----------
@@ -897,6 +975,10 @@
       S.crop = dragCrop(d);
       drawPhoto(); updateViewBar();
       schedule(0);
+    } else if (v.type === 'steps') {
+      if (moved) return;
+      const card = (S.stepCards || []).find(r => d.x0 >= r.x && d.x0 < r.x + r.w && d.y0 >= r.y && d.y0 < r.y + r.h);
+      if (card) { S.view = { type: 'layer', id: card.id }; render(); }
     } else if (v.type === 'preview') {
       if (moved) return;
       const i = Math.floor(d.y0) * G.W + Math.floor(d.x0);
@@ -994,20 +1076,29 @@
   });
   const undo = () => { const ly = S.view.type === 'layer' && layers.find(l => l.p.id === S.view.id); if (ly && ly.p.actions.length) { ly.p.actions.pop(); schedule(0); } };
   $('undo').addEventListener('click', undo);
+  const stepLayer = dir => () => {
+    const ly = S.view.type === 'layer' && layers.find(l => l.p.id === S.view.id), nx = ly && layers[ly.index + dir];
+    if (nx) { S.view = { type: 'layer', id: nx.p.id }; render(); }
+  };
+  $('prevLayer').addEventListener('click', stepLayer(-1));
+  $('nextLayer').addEventListener('click', stepLayer(1));
   $('clearEdits').addEventListener('click', () => { const ly = layers.find(l => l.p.id === S.view.id); if (ly) { ly.p.actions.length = 0; schedule(0); } });
   document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.target.matches('input[type=number]')) { e.preventDefault(); undo(); } });
 
   // ---------- loading ----------
-  function loadImage(src, fromUrl) {
+  // proj (optional): a saved project to restore once the photo has loaded.
+  function loadImage(src, fromUrl, name, blob, proj) {
     const img = new Image();
     if (fromUrl) img.crossOrigin = 'anonymous'; // needed so the page may read the pixels
-    img.onload = () => {
+    img.onload = async () => {
       S.img = img; S.imgId++; S.palette = []; S.pins = []; S.view = { type: 'photo' };
+      S.name = name || 'stencil'; S.imgBlob = blob || null;
       const sc = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
       S.mark = document.createElement('canvas');
       S.mark.width = Math.round(img.naturalWidth * sc); S.mark.height = Math.round(img.naturalHeight * sc);
       S.markVersion = 0; S.tool = 'crop';
       S.crop = shapeCrop(+ctl().cropShape);
+      if (proj) await applyProject(proj);
       for (const k in keys) delete keys[k];
       schedule(0);
     };
@@ -1016,16 +1107,127 @@
       : 'Could not open that image. Try a JPG or PNG.');
     img.src = src;
   }
+  const baseName = n => (n || '').split(/[\\/?#]/).filter(Boolean).pop()?.replace(/\.[a-z0-9]+$/i, '') || 'stencil';
   function loadFile(file) {
-    if (!file || !file.type.startsWith('image/')) return;
-    loadImage(URL.createObjectURL(file), false);
+    if (!file) return;
+    if (/\.stencil$/i.test(file.name) || file.type === 'application/json') { openProjectFile(file); return; }
+    if (!file.type.startsWith('image/')) return;
+    loadImage(URL.createObjectURL(file), false, baseName(file.name), file);
   }
   function loadUrl(url) {
     url = (url || '').trim();
     if (!/^https?:\/\//i.test(url) && !/^data:image\//i.test(url)) { setStatus('Paste a link that starts with http:// or https://'); return; }
     setStatus('Loading picture…');
-    loadImage(url, true);
+    loadImage(url, true, /^data:/.test(url) ? 'picture' : baseName(url));
   }
+
+  // ---------- save / open projects ----------
+  // A project file (.stencil) holds the photo, every setting, the photo's place on the canvas,
+  // must-have colors, important-area marks, and your paint colors, skips, order and fixes.
+  const panelFields = () => [...document.querySelectorAll('#panel input[id], #panel select[id]')].filter(el => !el.closest('#layerList'));
+  const blobOf = cv => new Promise(r => cv.toBlob(r, 'image/png'));
+  const dataUrlOf = blob => new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(blob); });
+  async function photoBlob() {
+    if (S.imgBlob) return S.imgBlob;
+    const cv = document.createElement('canvas');
+    cv.width = S.img.naturalWidth; cv.height = S.img.naturalHeight;
+    cv.getContext('2d').drawImage(S.img, 0, 0);
+    return (S.imgBlob = await blobOf(cv));
+  }
+  function projectState() {
+    const settings = {};
+    for (const el of panelFields()) settings[el.id] = el.type === 'checkbox' ? el.checked : el.value;
+    return {
+      app: 'StencilMaker', version: 1, name: S.name, settings, crop: S.crop,
+      pins: S.pins.map(p => ({ u: p.u, v: p.v })),
+      palette: S.palette.map(p => ({ origRgb: p.origRgb, rgb: p.rgb, hex: p.hex, L: p.L, skip: p.skip, actions: p.actions })),
+    };
+  }
+  async function makeProject() {
+    const st = projectState();
+    st.image = await dataUrlOf(await photoBlob());
+    st.mark = S.markVersion ? S.mark.toDataURL('image/png') : null;
+    return st;
+  }
+  function applySettings(settings) {
+    for (const el of panelFields()) {
+      if (!(el.id in settings)) continue;
+      if (el.type === 'checkbox') el.checked = !!settings[el.id]; else el.value = settings[el.id];
+    }
+    updateSideInfo();
+  }
+  async function applyProject(pj) {
+    if (pj.crop) S.crop = pj.crop;
+    S.pins = (pj.pins || []).map(p => ({ u: p.u, v: p.v }));
+    S.palette = (pj.palette || []).map((p, id) => ({ ...p, id, actions: p.actions || [] }));
+    if (pj.mark) {
+      const m = new Image();
+      await new Promise(r => { m.onload = m.onerror = r; m.src = pj.mark; });
+      if (m.width) { S.mark.getContext('2d').drawImage(m, 0, 0, S.mark.width, S.mark.height); S.markVersion = 1; }
+    }
+    if (S.palette.length) S.view = { type: 'preview' };
+  }
+  async function saveProject() {
+    if (!S.img) return;
+    setStatus('Saving…');
+    const pj = await makeProject();
+    download(new Blob([JSON.stringify(pj)], { type: 'application/json' }), `${S.name || 'stencil'}.stencil`);
+    setStatus(`Saved ${S.name || 'stencil'}.stencil to your downloads. Open it later with Open project.`);
+  }
+  function openProject(pj) {
+    if (!pj || pj.app !== 'StencilMaker' || !pj.image) { setStatus("That isn't a Stencil Maker project file."); return; }
+    setStatus('Opening project…');
+    applySettings(pj.settings || {});
+    fetch(pj.image).then(r => r.blob()).then(blob => loadImage(URL.createObjectURL(blob), false, pj.name, blob, pj))
+      .catch(() => setStatus("Couldn't read the photo in that project file."));
+  }
+  function openProjectFile(file) {
+    const f = new FileReader();
+    f.onload = () => { try { openProject(JSON.parse(f.result)); } catch { setStatus("That isn't a Stencil Maker project file."); } };
+    f.readAsText(file);
+  }
+  $('saveProject').addEventListener('click', saveProject);
+  $('openProject').addEventListener('change', e => { if (e.target.files[0]) openProjectFile(e.target.files[0]); e.target.value = ''; });
+
+  // Autosave: the last project is kept in this browser, so you can pick up where you left off.
+  const DB = () => new Promise((res, rej) => {
+    const rq = indexedDB.open('stencilmaker', 1);
+    rq.onupgradeneeded = () => rq.result.createObjectStore('projects');
+    rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error);
+  });
+  const dbDo = (mode, fn) => DB().then(db => new Promise((res, rej) => {
+    const tx = db.transaction('projects', mode), rq = fn(tx.objectStore('projects'));
+    tx.oncomplete = () => res(rq && rq.result); tx.onerror = () => rej(tx.error);
+  }));
+  let autoTimer = null, autoBusy = false;
+  function autosave() {
+    clearTimeout(autoTimer);
+    autoTimer = setTimeout(async () => {
+      if (!S.img || autoBusy) return;
+      autoBusy = true;
+      try {
+        const rec = { state: projectState(), image: await photoBlob(), mark: S.markVersion ? await blobOf(S.mark) : null, saved: Date.now() };
+        await dbDo('readwrite', st => st.put(rec, 'last'));
+      } catch (e) { /* storage unavailable (private window, file://): saving to a file still works */ }
+      autoBusy = false;
+    }, 1500);
+  }
+  async function offerResume() {
+    try {
+      const rec = await dbDo('readonly', st => st.get('last'));
+      if (!rec || !rec.image || S.img) return;
+      const b = $('resume');
+      b.textContent = `Continue where you left off: ${rec.state.name || 'last project'}`;
+      b.hidden = false;
+      b.onclick = async () => {
+        const pj = { ...rec.state };
+        if (rec.mark) pj.mark = await dataUrlOf(rec.mark);
+        applySettings(pj.settings || {});
+        loadImage(URL.createObjectURL(rec.image), false, pj.name, rec.image, pj);
+      };
+    } catch (e) { /* no stored project */ }
+  }
+
   $('loadUrl').addEventListener('click', () => loadUrl($('url').value));
   $('url').addEventListener('keydown', e => { if (e.key === 'Enter') loadUrl($('url').value); });
   $('file').addEventListener('change', e => loadFile(e.target.files[0]));
@@ -1117,7 +1319,8 @@
     $('margin').value = +(+$('margin').value * f).toFixed(2);
     updateSideInfo(); schedule();
   });
-  window.addEventListener('resize', () => { if (S.img) fitCanvas(); });
-  window.StencilApp = { S, get layers() { return layers; }, get G() { return G; }, loadFile, exportZip, sheetSVG, guideText, ctl };
+  window.addEventListener('resize', () => { if (!S.img) return; if (S.view.type === 'steps') drawSteps(); fitCanvas(); });
+  window.StencilApp = { S, makeProject, openProject, get layers() { return layers; }, get G() { return G; }, loadFile, exportZip, sheetSVG, guideText, ctl };
   updateSideInfo();
+  offerResume();
 })();

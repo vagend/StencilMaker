@@ -19,7 +19,7 @@ leaves your computer (no uploads, no account).
    pick, or choose a number yourself. Colors are matched to the photo and sorted lightest to
    darkest, which is the order you spray them.
    - **Must-have colors**: on the Photo tab, click a color you want for sure (skin, eyes, a
-     logo). It gets its own layer even with very few layers.
+     logo). It gets its own layer even with very few layers, in either style.
    - **Shading: Dots** blends paints with printed-style dots for in-between tones, so fewer
      layers look more like the photo. Every dot is a hole to weed out after cutting.
    - Click a color swatch to set it to the paint you actually have.
@@ -35,8 +35,14 @@ leaves your computer (no uploads, no account).
      the sheet, routed where a later coat will cover them when possible.
    - *Show me, I'll fix them*: loose pieces are red. On a Stencil tab, drag across a gap to
      add a bridge, or click a piece to let it fall out. Ctrl/Cmd+Z undoes.
-9. **Painted preview** shows the finished result, including bridge gaps.
-10. **Export all stencils (ZIP)**: one SVG per stencil sheet, a `paint-guide.txt` with the
+9. **Painted preview** shows the finished result, including bridge gaps. **Painting steps** shows
+   every stencil in spray order next to the canvas after that coat. On a **Stencil** tab, the
+   holes you spray through are shown in that layer's paint color, the stencil material is hatched
+   gray, and each mat piece is labeled like its cut file (row, col). ◀ ▶ step through the stencils.
+10. **Save project** downloads a `.stencil` file with the photo, every setting, the photo's place,
+   must-have colors, marks and your paint colors, skips and fixes. **Open project** opens it again.
+   The app also remembers your last project in this browser: **Continue where you left off**.
+11. **Export all stencils (ZIP)**: one SVG per stencil sheet, a `paint-guide.txt` with the
    paint order, and a `preview.png`.
 
 ## Cutting on a Cricut

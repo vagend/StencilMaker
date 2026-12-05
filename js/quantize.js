@@ -183,6 +183,39 @@ const Quant = (() => {
     return { binLabel, colors, lightness, pinned, error: err / tot };
   }
 
+  // Realistic style with must-have colors: light-to-shadow bands, plus one layer per must-have
+  // color (kept exactly). A bin joins a must-have color when it's closer to it than to its
+  // band's color, and within PIN_REACH (ΔE). Must-have layers come after the bands.
+  const PIN_REACH = 22;
+  function valueBandsPinned(bins, k, pins = []) {
+    if (!pins.length) return valueBands(bins, k);
+    const np = Math.min(pins.length, Math.max(1, k - 1)), free = Math.max(1, k - np);
+    const q = valueBands(bins, free), { m, lab, rgb, count } = bins;
+    const P = pins.slice(0, np).map(rgbToLab), B = q.colors.map(rgbToLab), K = free + np;
+    const d3 = (j, t) => Math.hypot(lab[j * 3] - t[0], lab[j * 3 + 1] - t[1], lab[j * 3 + 2] - t[2]);
+    const binLabel = new Uint8Array(m), sums = new Float64Array(free * 4);
+    let err = 0, tot = 0;
+    for (let j = 0; j < m; j++) {
+      const b = q.binLabel[j], w = count[j];
+      let best = b, bd = Math.min(d3(j, B[b]), PIN_REACH);
+      for (let p = 0; p < np; p++) { const d = d3(j, P[p]); if (d < bd) { bd = d; best = free + p; } }
+      binLabel[j] = best;
+      if (best < free) {
+        sums[b * 4] += rgb[j * 3] * w; sums[b * 4 + 1] += rgb[j * 3 + 1] * w; sums[b * 4 + 2] += rgb[j * 3 + 2] * w; sums[b * 4 + 3] += w;
+        err += Math.abs(lab[j * 3] - q.lightness[b]) * w;
+      } else err += Math.abs(lab[j * 3] - P[best - free][0]) * w;
+      tot += w;
+    }
+    const colors = [], lightness = [], pinned = [];
+    for (let i = 0; i < free; i++) {
+      const w = sums[i * 4 + 3];
+      colors.push(w > 0 ? [sums[i * 4] / w, sums[i * 4 + 1] / w, sums[i * 4 + 2] / w].map(Math.round) : q.colors[i]);
+      lightness.push(q.lightness[i]); pinned.push(false);
+    }
+    for (let p = 0; p < np; p++) { colors.push(pins[p].map(Math.round)); lightness.push(P[p][0]); pinned.push(true); }
+    return { binLabel, colors, lightness, pinned, error: err / Math.max(1e-9, tot), k: K };
+  }
+
   // Assigns every bin to the best of a list of target colors (given as Lab triples).
   // penalty (optional): extra cost per target, in ΔE units, added to its color difference.
   // Returns { binLabel, error }.
@@ -213,5 +246,5 @@ const Quant = (() => {
     return out;
   }
 
-  return { makeBins, cluster, valueBands, assign, toPixels, rgbToLab, rgbToLin, linToLab };
+  return { makeBins, cluster, valueBands, valueBandsPinned, assign, toPixels, rgbToLab, rgbToLin, linToLab };
 })();

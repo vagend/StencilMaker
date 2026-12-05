@@ -11,6 +11,8 @@
   <h1>Stencil Maker</h1>
   <label class="btn primary">Open photo<input type="file" id="file" accept="image/*" hidden></label>
   <span class="urlbox"><input type="url" id="url" placeholder="…or paste a picture link"><button id="loadUrl" class="btn">Load</button></span>
+  <label class="btn">Open project<input type="file" id="openProject" accept=".stencil,application/json" hidden></label>
+  <button id="saveProject" class="btn" disabled title="Save everything (photo, settings, colors, fixes) to a .stencil file">Save project</button>
   <button id="exportZip" class="btn" disabled>Export all stencils (ZIP)</button>
   <span id="status" class="status">Open a photo to start.</span>
 </header>
@@ -105,6 +107,7 @@
       <div id="drop" class="drop">
         <p><b>Drop a photo here</b>, paste one, paste a picture link at the top, or click <b>Open photo</b>.</p>
         <p class="hint">Your photo stays on this computer. Nothing is uploaded.</p>
+        <p><button id="resume" class="btn primary" hidden></button></p>
       </div>
     </div>
     <div id="viewBar">
@@ -122,7 +125,9 @@
         <label id="brushWrap" class="brush">Brush <input type="range" id="brushSize" min="5" max="120" value="40"></label>
         <button id="clearMarks" class="btn small">Clear marks</button>
       </span>
+      <button id="prevLayer" class="btn small" title="Previous stencil">◀</button>
       <span id="viewHint"></span>
+      <button id="nextLayer" class="btn small" title="Next stencil">▶</button>
       <span class="spacer"></span>
       <button id="undo" class="btn small">Undo</button>
       <button id="clearEdits" class="btn small">Clear my fixes</button>

@@ -83,3 +83,6 @@ input[type=color] { padding: 0; width: 40px; height: 26px; }
 .brush input { width: 90px; }
 #stage, #canvas { user-select: none; -webkit-user-select: none; }
 [hidden] { display: none !important; }
+.sw.big { width: 18px; height: 18px; vertical-align: -4px; margin-right: 6px; }
+#viewHint b { color: var(--text); }
+#viewHint { flex: 1 1 300px; }
