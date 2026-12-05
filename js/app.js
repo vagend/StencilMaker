@@ -494,6 +494,7 @@
     if (S.view.type === 'photo') drawPhoto();
     else if (S.view.type === 'preview') drawPreview();
     else if (S.view.type === 'steps') drawSteps();
+    else if (S.view.type === 'compare') drawCompare();
     else drawLayer(layers.find(l => l.p.id === S.view.id));
     updateViewBar(); // first: the bar's height decides how much room the picture has
     fitCanvas();
@@ -674,6 +675,104 @@
     }
   }
 
+  // ---------- before / after: the same settings without marks and must-have colors ----------
+  let alt = { key: null };
+  function paintImage(sol, pal, c) {
+    const { W, H } = G, img = new ImageData(W, H), d = img.data, cc = rgbOf(c.canvasColor), byId = [];
+    for (const p of pal) byId[p.id] = p.skip ? cc : p.rgb;
+    for (let i = 0; i < W * H; i++) {
+      const col = (sol[i] !== 255 && byId[sol[i]]) || cc;
+      d[i * 4] = col[0]; d[i * 4 + 1] = col[1]; d[i * 4 + 2] = col[2]; d[i * 4 + 3] = 255;
+    }
+    return img;
+  }
+  function computeAlt(c) {
+    const drop = $('cmpWhat').value, noMarks = drop !== 'pins', noPins = drop !== 'marks';
+    const key = JSON.stringify([keys.prep, drop, noPins ? 0 : pinColors(), c.nColors, c.colorStyle, c.accuracy, c.shading, c.dotSpacing, c.minDetail, c.canvasColor]);
+    if (alt.key === key) return alt;
+    const sv = { imp, prep, bins, quant, at: S.autoTrace };
+    try {
+      const pins = noPins ? [] : pinColors();
+      if (noMarks) { imp = null; prep = prepare(c); bins = Quant.makeBins(prep, G.W * G.H, null, 1, outside); }
+      quant = chooseColors(c, pins);
+      const pal = quant.colors.map((rgb, id) => ({ id, rgb, L: quant.lightness[id], skip: false })).sort((a, b) => b.L - a.L);
+      const levels = dotLevels(c);
+      let list, labels;
+      if (levels.length) {
+        list = virtualColors(c, levels, pal, p => p.rgb);
+        labels = Quant.toPixels(bins, Quant.assign(bins, list.map(v => v.lab), penalties(list), c.colorStyle === 'value' ? 0.35 : 1).binLabel);
+      } else {
+        list = quant.colors.map((_, id) => ({ a: id, b: -1, t: 0 }));
+        labels = Quant.toPixels(bins, quant.binLabel);
+      }
+      const sol = renderDots(cleanLabels(labels, c.minDetail * G.ppm, list, c.dotSpacing * G.ppm), list, c.dotSpacing * G.ppm);
+      if (outside) for (let i = 0; i < sol.length; i++) if (outside[i]) sol[i] = 255;
+      alt = { key, img: paintImage(sol, pal, c), n: pal.length };
+    } finally {
+      imp = sv.imp; prep = sv.prep; bins = sv.bins; quant = sv.quant; S.autoTrace = sv.at;
+    }
+    return alt;
+  }
+  // Outline of the marked areas, a few pixels thick, in working pixels.
+  function markOutline() {
+    if (!imp) return null;
+    const { W, H } = G, cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const x = cv.getContext('2d'), img = x.createImageData(W, H), d = img.data, r = Math.max(2, Math.round(W / 400));
+    for (let y = 0; y < H; y++) for (let xx = 0; xx < W; xx++) {
+      const i = y * W + xx;
+      if (!imp[i]) continue;
+      if (xx > 0 && xx < W - 1 && y > 0 && y < H - 1 && imp[i - 1] && imp[i + 1] && imp[i - W] && imp[i + W]) continue;
+      for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+        const X = xx + dx, Y = y + dy;
+        if (X < 0 || Y < 0 || X >= W || Y >= H) continue;
+        const j = (Y * W + X) * 4; d[j] = 255; d[j + 1] = 20; d[j + 2] = 150; d[j + 3] = 255;
+      }
+    }
+    x.putImageData(img, 0, 0);
+    return cv;
+  }
+  function drawCompare() {
+    const c = ctl();
+    const a = computeAlt(c), withImg = paintImage(solid, S.palette, c);
+    // Region to show: the whole picture, or zoomed to the marked areas.
+    let rx = 0, ry = 0, rw = G.W, rh = G.H;
+    if (S.compareZoom && imp) {
+      let x0 = G.W, y0 = G.H, x1 = 0, y1 = 0;
+      for (let y = 0; y < G.H; y++) for (let x = 0; x < G.W; x++) if (imp[y * G.W + x]) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      const m = 0.12 * Math.max(x1 - x0, y1 - y0, 40);
+      rx = Math.max(0, x0 - m); ry = Math.max(0, y0 - m); rw = Math.min(G.W, x1 + m) - rx; rh = Math.min(G.H, y1 + m) - ry;
+    }
+    const st = $('stage'), aw = st.clientWidth - 24, ah = st.clientHeight - 24, gap = 14, head = 34;
+    const sc = Math.min((aw - 3 * gap) / 2 / rw, (ah - head - 2 * gap) / rh);
+    const pw = Math.round(rw * sc), ph = Math.round(rh * sc);
+    setSize(pw * 2 + gap * 3, ph + head + gap * 2);
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+    ctx.fillStyle = dark ? '#15171b' : '#f4f5f7'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const tmp = document.createElement('canvas'); tmp.width = G.W; tmp.height = G.H;
+    const tx = tmp.getContext('2d'), outline = markOutline();
+    const what = { both: 'marks & must-have colors', marks: 'marked areas', pins: 'must-have colors' }[$('cmpWhat').value];
+    const panels = [[a.img, `Without ${what} (${a.n} layers)`], [withImg, `With them (${layers.length} layers)`]];
+    panels.forEach(([img, title], k) => {
+      const x0 = gap + k * (pw + gap), y0 = head + gap;
+      tx.putImageData(img, 0, 0);
+      if (outline) tx.drawImage(outline, 0, 0);
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(tmp, rx, ry, rw, rh, x0, y0, pw, ph);
+      // must-have color spots
+      const cr = S.crop, R = 9;
+      S.pins.forEach((pin, i) => {
+        const px = x0 + ((pin.u * S.img.naturalWidth - cr.x) / cr.w * G.W - rx) * sc, py = y0 + ((pin.v * S.img.naturalHeight - cr.y) / cr.h * G.H - ry) * sc;
+        if (px < x0 || py < y0 || px > x0 + pw || py > y0 + ph) return;
+        ctx.beginPath(); ctx.arc(px, py, R, 0, 2 * Math.PI); ctx.fillStyle = pin.rgb ? hex(pin.rgb) : '#888'; ctx.fill();
+        ctx.lineWidth = 3; ctx.strokeStyle = '#fff'; ctx.stroke(); ctx.lineWidth = 1.5; ctx.strokeStyle = '#000'; ctx.stroke();
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 13px system-ui'; ctx.textBaseline = 'middle'; ctx.fillText(String(i + 1), px + R + 3, py);
+      });
+      ctx.fillStyle = dark ? '#e7e9ed' : '#1d2129'; ctx.font = 'bold 15px system-ui'; ctx.textBaseline = 'middle';
+      ctx.fillText(title, x0, head / 2 + gap / 2, pw);
+    });
+  }
+
   // ---------- painting steps: every stencil in order, and the canvas after each coat ----------
   function drawSteps() {
     // Pick the column count and thumbnail size that fill the window at full size, so text stays readable.
@@ -852,6 +951,8 @@
     add('Photo', { type: 'photo' });
     add('Painted preview', { type: 'preview' });
     if (layers.length) add('Painting steps', { type: 'steps' });
+    if (layers.length && (S.markVersion || S.pins.length)) add('Before / after', { type: 'compare' });
+    else if (S.view.type === 'compare') S.view = { type: 'preview' };
     layers.forEach((ly, k) => add(`Stencil ${k + 1}`, { type: 'layer', id: ly.p.id }, ly.p.hex));
   }
 
@@ -871,9 +972,13 @@
       color: 'Click a color that must get its own layer.',
     }[S.tool];
     else if (v.type === 'preview') h = 'What the painted canvas will look like, including bridge gaps. Click a color to open its stencil.';
+    else if (v.type === 'compare') h = 'Left: the same settings with that turned off. Right: what you have now. Pink outline = marked areas, numbered dots = must-have colors.';
     else if (v.type === 'steps') h = 'Every stencil in spray order. Left: the stencil (color = holes you spray through). Right: the canvas after that coat. Click a step to open its stencil.';
     let head = '';
     $('prevLayer').hidden = $('nextLayer').hidden = !isLayer;
+    $('cmpZoom').hidden = v.type !== 'compare' || !imp;
+    $('cmpWrap').hidden = v.type !== 'compare';
+    $('cmpZoom').textContent = S.compareZoom ? 'Show whole picture' : 'Zoom to marked areas';
     if (isLayer) {
       const ly = layers.find(l => l.p.id === v.id);
       head = `<span class="sw big" style="background:${ly.p.hex}"></span><b>Stencil ${ly.index + 1} of ${layers.length}: spray ${ly.p.hex}</b> `;
@@ -1081,6 +1186,8 @@
     if (nx) { S.view = { type: 'layer', id: nx.p.id }; render(); }
   };
   $('prevLayer').addEventListener('click', stepLayer(-1));
+  $('cmpWhat').addEventListener('change', () => { if (S.view.type === 'compare') { setStatus('Comparing…'); setTimeout(() => { render(); setStatus('Compared.'); }, 20); } });
+  $('cmpZoom').addEventListener('click', () => { S.compareZoom = !S.compareZoom; render(); });
   $('nextLayer').addEventListener('click', stepLayer(1));
   $('clearEdits').addEventListener('click', () => { const ly = layers.find(l => l.p.id === S.view.id); if (ly) { ly.p.actions.length = 0; schedule(0); } });
   document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.target.matches('input[type=number]')) { e.preventDefault(); undo(); } });
@@ -1319,7 +1426,7 @@
     $('margin').value = +(+$('margin').value * f).toFixed(2);
     updateSideInfo(); schedule();
   });
-  window.addEventListener('resize', () => { if (!S.img) return; if (S.view.type === 'steps') drawSteps(); fitCanvas(); });
+  window.addEventListener('resize', () => { if (!S.img) return; if (S.view.type === 'steps') drawSteps(); else if (S.view.type === 'compare') drawCompare(); fitCanvas(); });
   window.StencilApp = { S, makeProject, openProject, get layers() { return layers; }, get G() { return G; }, loadFile, exportZip, sheetSVG, guideText, ctl };
   updateSideInfo();
   offerResume();

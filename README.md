@@ -36,7 +36,8 @@ leaves your computer (no uploads, no account).
    - *Show me, I'll fix them*: loose pieces are red. On a Stencil tab, drag across a gap to
      add a bridge, or click a piece to let it fall out. Ctrl/Cmd+Z undoes.
 9. **Painted preview** shows the finished result, including bridge gaps. **Painting steps** shows
-   every stencil in spray order next to the canvas after that coat. On a **Stencil** tab, the
+   every stencil in spray order next to the canvas after that coat. **Before / after** (once you
+   mark areas or pick must-have colors) shows the same settings with and without them, side by side. On a **Stencil** tab, the
    holes you spray through are shown in that layer's paint color, the stencil material is hatched
    gray, and each mat piece is labeled like its cut file (row, col). ◀ ▶ step through the stencils.
 10. **Save project** downloads a `.stencil` file with the photo, every setting, the photo's place,
