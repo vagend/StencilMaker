@@ -182,37 +182,70 @@ const Quant = (() => {
     return { binLabel, colors, lightness, pinned, error: err / tot };
   }
 
-  // Realistic style with must-have colors: light-to-shadow bands, plus one layer per must-have
-  // color (kept exactly). A bin joins a must-have color when it's closer to it than to its
-  // band's color, and within PIN_REACH (ΔE). Must-have layers come after the bands.
-  const PIN_REACH = 22;
-  function valueBandsPinned(bins, k, pins = []) {
-    if (!pins.length) return valueBands(bins, k);
-    const np = Math.min(pins.length, Math.max(1, k - 1)), free = Math.max(1, k - np);
-    const q = valueBands(bins, free), { m, lab, rgb, count } = bins;
-    const P = pins.slice(0, np).map(rgbToLab), B = q.colors.map(rgbToLab), K = free + np;
-    const d3 = (j, t) => Math.hypot(lab[j * 3] - t[0], lab[j * 3 + 1] - t[1], lab[j * 3 + 2] - t[2]);
-    const binLabel = new Uint8Array(m), sums = new Float64Array(free * 4);
-    let err = 0, tot = 0;
+  // Forced (must-have) colors: each one is ADDED as its own layer on top of the k layers the
+  // photo got without them, so no layer is given up to make room. q is the result of
+  // valueBands() or cluster() without pins. For every bin and forced color this works out
+  // how far (ΔE) the bin is from that color, or Infinity when the bin is closer to its own
+  // layer's color or too far away. Which pixels finally take a forced color is decided per
+  // pixel (forcedPixels), because each forced color can be limited to a painted region.
+  const PIN_REACH = 22, AREA_REACH = 32; // ΔE: anywhere / inside the color's own region
+  function addForced(bins, q, pins = []) {
+    const K0 = q.colors.length, np = Math.min(pins.length, 255 - K0);
+    if (!np) return Object.assign(q, { K0, np: 0, near: null });
+    const { m, lab } = bins, P = pins.slice(0, np).map(rgbToLab), B = q.colors.map(rgbToLab);
+    const near = new Float32Array(m * np), win = new Uint8Array(m * np);
     for (let j = 0; j < m; j++) {
-      const b = q.binLabel[j], w = count[j];
-      let best = b, bd = Math.min(d3(j, B[b]), PIN_REACH);
-      for (let p = 0; p < np; p++) { const d = d3(j, P[p]); if (d < bd) { bd = d; best = free + p; } }
-      binLabel[j] = best;
-      if (best < free) {
-        sums[b * 4] += rgb[j * 3] * w; sums[b * 4 + 1] += rgb[j * 3 + 1] * w; sums[b * 4 + 2] += rgb[j * 3 + 2] * w; sums[b * 4 + 3] += w;
-        err += Math.abs(lab[j * 3] - q.lightness[b]) * w;
-      } else err += Math.abs(lab[j * 3] - P[best - free][0]) * w;
-      tot += w;
+      const L = lab[j * 3], A = lab[j * 3 + 1], Bb = lab[j * 3 + 2], t = B[q.binLabel[j]];
+      const own = Math.hypot(L - t[0], A - t[1], Bb - t[2]);
+      for (let p = 0; p < np; p++) {
+        const d = Math.hypot(L - P[p][0], A - P[p][1], Bb - P[p][2]);
+        // inside its own region a forced color may also win a bit when it's slightly worse
+        // than the layer's color (up to 1.35×): you asked for it there
+        near[j * np + p] = d < own * 1.35 || d < 6 ? d : Infinity;
+        win[j * np + p] = d < own || d < 6 ? 1 : 0;
+      }
     }
-    const colors = [], lightness = [], pinned = [];
-    for (let i = 0; i < free; i++) {
-      const w = sums[i * 4 + 3];
-      colors.push(w > 0 ? [sums[i * 4] / w, sums[i * 4 + 1] / w, sums[i * 4 + 2] / w].map(Math.round) : q.colors[i]);
-      lightness.push(q.lightness[i]); pinned.push(false);
+    return {
+      binLabel: q.binLabel, K0, np, near, win,
+      colors: q.colors.concat(pins.slice(0, np).map(c => c.map(Math.round))),
+      lightness: q.lightness.concat(P.map(l => l[0])),
+      pinned: q.pinned.concat(P.map(() => true)),
+      error: q.error,
+    };
+  }
+  // Per-pixel labels including forced colors. masks[p]: 0/1 region for forced color p, or
+  // null for anywhere. Afterwards the ordinary layers' paints are re-averaged over the pixels
+  // they kept, so a forced color doesn't drag their color. Returns { labels, colors, counts }.
+  function forcedPixels(bins, q, masks = [], rgba = null, skip = null) {
+    const n = bins.n, ps = bins.pixSlot, labels = new Uint8Array(n), { K0, np, near, win } = q;
+    const counts = new Float64Array(q.colors.length);
+    for (let i = 0; i < n; i++) {
+      const j = ps[i];
+      let best = q.binLabel[j];
+      if (np) {
+        let bd = Infinity;
+        for (let p = 0; p < np; p++) {
+          const d = near[j * np + p], mk = masks[p];
+          if (mk && !mk[i]) continue;
+          if (!mk && !win[j * np + p]) continue;
+          if (d < (mk ? AREA_REACH : PIN_REACH) && d < bd) { bd = d; best = K0 + p; }
+        }
+      }
+      labels[i] = best;
+      if (!skip || !skip[i]) counts[best]++;
     }
-    for (let p = 0; p < np; p++) { colors.push(pins[p].map(Math.round)); lightness.push(P[p][0]); pinned.push(true); }
-    return { binLabel, colors, lightness, pinned, error: err / Math.max(1e-9, tot), k: K };
+    let colors = q.colors;
+    if (np && rgba) {
+      const sums = new Float64Array(K0 * 4);
+      for (let i = 0; i < n; i++) {
+        const l = labels[i];
+        if (l >= K0 || (skip && skip[i])) continue;
+        sums[l * 4] += rgba[i * 4]; sums[l * 4 + 1] += rgba[i * 4 + 1]; sums[l * 4 + 2] += rgba[i * 4 + 2]; sums[l * 4 + 3]++;
+      }
+      colors = q.colors.map((c, l) => l < K0 && sums[l * 4 + 3] > 0
+        ? [sums[l * 4] / sums[l * 4 + 3], sums[l * 4 + 1] / sums[l * 4 + 3], sums[l * 4 + 2] / sums[l * 4 + 3]].map(Math.round) : c);
+    }
+    return { labels, colors, counts };
   }
 
   // Per-pixel labels from per-bin labels.
@@ -222,5 +255,5 @@ const Quant = (() => {
     return out;
   }
 
-  return { makeBins, cluster, valueBands, valueBandsPinned, toPixels, rgbToLab };
+  return { makeBins, cluster, valueBands, addForced, forcedPixels, toPixels, rgbToLab };
 })();

@@ -176,37 +176,22 @@
     return out;
   }
 
-  // Must-have colors with a painted area are only used inside it. Pixels outside that ended
-  // up with that paint get the closest other paint.
-  let areaMasks = null; // [{ id: palette id, m: mask }] for must-have colors that have an area
-  function pinAreaMasks(q) {
-    const pinIds = [];
-    q.pinned.forEach((f, id) => { if (f) pinIds.push(id); });
+  // Forced (must-have) colors with a painted region are only used inside it.
+  // Returns one entry per forced color (by its slot): a 0/1 mask, or null for anywhere.
+  let areaMasks = null, forcedCounts = null;
+  function pinAreaMasks() {
     const out = [];
     for (const pin of S.pins) {
-      if (!pin.area || !pin.areaUsed || pin.slot < 0 || pinIds[pin.slot] === undefined) continue;
-      const m = paintedMask(pin.area);
-      if (m) out.push({ id: pinIds[pin.slot], m });
+      if (pin.slot < 0) continue;
+      out[pin.slot] = pin.area && pin.areaUsed ? paintedMask(pin.area) || new Uint8Array(G.W * G.H) : null;
     }
-    return out.length ? out : null;
+    return out;
   }
-  function restrictPins(labels, q, c, masks) {
-    if (!masks) return;
-    const hw = c.colorStyle === 'value' ? 0.35 : 1, labs = q.colors.map(Quant.rgbToLab), K = labs.length;
-    for (let i = 0; i < labels.length; i++) {
-      let banned = false;
-      for (const mk of masks) if (!mk.m[i] && labels[i] === mk.id) banned = true;
-      if (!banned) continue;
-      const j = bins.pixSlot[i], L = bins.lab[j * 3], A = bins.lab[j * 3 + 1], B = bins.lab[j * 3 + 2];
-      let best = -1, bs = Infinity;
-      for (let v = 0; v < K; v++) {
-        if (masks.some(mk => !mk.m[i] && mk.id === v)) continue;
-        const dl = (L - labs[v][0]) * 1.3, da = A - labs[v][1], db = B - labs[v][2];
-        const sc = Math.sqrt(dl * dl + hw * hw * (da * da + db * db));
-        if (sc < bs) { bs = sc; best = v; }
-      }
-      if (best >= 0) labels[i] = best;
-    }
+  // Pixels → layers, forced colors included. Returns the labels and the paints to show.
+  function assignPixels(q) {
+    areaMasks = pinAreaMasks();
+    const fp = Quant.forcedPixels(bins, q, areaMasks, prep, outside);
+    return { labels: fp.labels, q: Object.assign({}, q, { colors: fp.colors }), counts: fp.counts };
   }
 
   const ACCURACY = [15, 12, 10, 8, 6.5];
@@ -215,14 +200,19 @@
   // Picks the paint colors. With "Auto" it tries 2, 3, 4… layers and keeps the first count
   // that matches the photo well enough.
   const VALUE_ACCURACY = [7, 5.5, 4.2, 3.3, 2.6]; // average brightness difference allowed (realistic style)
+  // The photo's own layers are picked WITHOUT the forced colors; each forced color is then
+  // added as an extra layer, so forcing a color never costs one of the photo's layers.
   function chooseColors(c, pins) {
+    return Quant.addForced(bins, photoColors(c), pins);
+  }
+  function photoColors(c) {
     if (c.colorStyle === 'value') {
-      // Realistic: brightness steps, plus a layer for each must-have color.
-      if (c.nColors !== 'auto') return Quant.valueBandsPinned(bins, Math.max(+c.nColors, pins.length + 1), pins);
+      // Realistic: brightness steps.
+      if (c.nColors !== 'auto') return Quant.valueBands(bins, +c.nColors);
       S.autoTrace = [];
       let q = null, prev = null;
-      for (let k = Math.max(2, pins.length + 2); k <= Math.max(10, pins.length + 2); k++) {
-        q = Quant.valueBandsPinned(bins, k, pins);
+      for (let k = 2; k <= 10; k++) {
+        q = Quant.valueBands(bins, k);
         S.autoTrace.push([k, +q.error.toFixed(2)]);
         if (q.error <= VALUE_ACCURACY[c.accuracy - 1]) break;
         if (prev && prev.error - q.error < 0.04 * prev.error) { q = prev; break; }
@@ -230,12 +220,12 @@
       }
       return q;
     }
-    if (c.nColors !== 'auto') return Quant.cluster(bins, Math.max(+c.nColors, pins.length), pins);
+    if (c.nColors !== 'auto') return Quant.cluster(bins, +c.nColors);
     const target = ACCURACY[c.accuracy - 1];
     S.autoTrace = [];
     let q = null, prev = null;
-    for (let k = Math.max(2, pins.length); k <= 10; k++) {
-      q = Quant.cluster(bins, k, pins);
+    for (let k = 2; k <= 10; k++) {
+      q = Quant.cluster(bins, k);
       q.score = q.error;
       S.autoTrace.push([k, +q.score.toFixed(2)]);
       if (q.score <= target) break;
@@ -486,12 +476,12 @@
       }
       const pins = pinColors();
       const kQuant = JSON.stringify([kPrep, c.nColors, c.colorStyle, pins, c.nColors === 'auto' ? c.accuracy : 0]);
-      if (kQuant !== keys.quant) { quant = chooseColors(c, pins); updatePalette(quant); keys.quant = kQuant; keys.assign = null; }
+      if (kQuant !== keys.quant) { quant = chooseColors(c, pins); keys.quant = kQuant; keys.assign = null; }
       const kAssign = JSON.stringify([kQuant, S.areaVersion, S.pins.map(p => !!p.areaUsed)]);
       if (kAssign !== keys.assign) {
-        labels = Quant.toPixels(bins, quant.binLabel);
-        areaMasks = pinAreaMasks(quant);
-        restrictPins(labels, quant, c, areaMasks);
+        const a = assignPixels(quant);
+        labels = a.labels; forcedCounts = a.counts;
+        updatePalette(a.q);
         keys.assign = kAssign; keys.clean = null;
       }
       const kClean = JSON.stringify([kAssign, c.minDetail]);
@@ -508,11 +498,19 @@
       render();
       const loose = layers.reduce((n, l) => n + l.loose, 0);
       const sheets = G.tiles.length;
-      let msg = `${layers.length} stencil${layers.length === 1 ? '' : 's'}`;
+      const nf = layers.filter(l => l.p.pinned).length, nb = layers.length - nf;
+      let msg = `${nb} stencil${nb === 1 ? '' : 's'}`;
       if (c.nColors === 'auto') msg += ` (auto)`;
+      if (nf) msg += ` + ${nf} forced color${nf === 1 ? '' : 's'}`;
+      const none = S.pins.map((p, i) => p.slot >= 0 && forcedCounts && !forcedCounts[quant.K0 + p.slot] ? i + 1 : 0).filter(Boolean);
+      const tot = forcedCounts ? forcedCounts.reduce((a, b) => a + b, 0) : 0;
+      const wide = S.pins.map((p, i) => p.slot >= 0 && !p.areaUsed && forcedCounts && forcedCounts[quant.K0 + p.slot] > 0.04 * tot ? i + 1 : 0).filter(Boolean);
+      let warn = '';
+      if (wide.length) warn += ` · must-have ${wide.join(', ')} spreads over much of the picture: click “everywhere ✎” to paint where it belongs`;
+      if (none.length) warn += ` · must-have ${none.join(', ')} found nothing like it${S.pins.some(p => p.areaUsed) ? ' in its area' : ''}`;
       if (sheets > 1) msg += ` × ${sheets} sheets each`;
       if (loose) msg += ` · ${loose} loose piece${loose === 1 ? '' : 's'} to fix (red)`;
-      msg += ` · ${Math.round(performance.now() - t0)} ms`;
+      msg += warn + ` · ${Math.round(performance.now() - t0)} ms`;
       setStatus(msg);
       autosave();
     } catch (e) {
@@ -666,6 +664,12 @@
     schedule(0);
   }
 
+  // Jump to the Photo tab with the Color area brush set to must-have color i.
+  function paintAreaFor(i) {
+    S.view = { type: 'photo' }; S.tool = 'area'; S.areaPin = i; canvas.style.cursor = 'crosshair';
+    render(); updateViewBar();
+  }
+
   function drawPins(ph) {
     const r = Math.max(6, canvas.width / 90);
     ctx.save();
@@ -755,9 +759,10 @@
       const pins = noPins ? [] : pinColors();
       if (noMarks) { imp = null; prep = prepare(c); bins = Quant.makeBins(prep, G.W * G.H, null, 1, outside); }
       quant = chooseColors(c, pins);
-      const pal = quant.colors.map((rgb, id) => ({ id, rgb, L: quant.lightness[id], skip: false })).sort((a, b) => b.L - a.L);
-      const lab = Quant.toPixels(bins, quant.binLabel);
-      if (!noPins) restrictPins(lab, quant, c, pinAreaMasks(quant));
+      const am = areaMasks, fc = forcedCounts, a = assignPixels(quant);
+      areaMasks = am; forcedCounts = fc;
+      const pal = a.q.colors.map((rgb, id) => ({ id, rgb, L: quant.lightness[id], pinned: quant.pinned[id], skip: false })).sort((x, y) => y.L - x.L);
+      const lab = a.labels;
       const sol = cleanLabels(lab, c.minDetail * G.ppm, quant.colors.length);
       if (outside) for (let i = 0; i < sol.length; i++) if (outside[i]) sol[i] = 255;
       alt = { key, img: paintImage(sol, pal, c, c.zones ? sprayZones(c, sol, pal) : null), n: pal.length };
@@ -945,8 +950,9 @@
     S.pins.forEach((pin, i) => {
       const chip = document.createElement('span');
       chip.className = 'pin';
-      chip.innerHTML = `<span class="sw" style="background:${pin.rgb ? hex(pin.rgb) : '#888'}"></span>${i + 1}${pin.areaUsed ? ' <span title="Only used in its painted area">(area only)</span>' : ''}<button title="Remove this must-have color">×</button>`;
-      chip.querySelector('button').addEventListener('click', () => {
+      chip.innerHTML = `<span class="sw" style="background:${pin.rgb ? hex(pin.rgb) : '#888'}"></span>${i + 1}<button class="area" title="Paint where this color may be used (it's used everywhere until you paint an area)">${pin.areaUsed ? 'area only ✎' : 'everywhere ✎'}</button><button class="del" title="Remove this must-have color">×</button>`;
+      chip.querySelector('button.area').addEventListener('click', () => paintAreaFor(i));
+      chip.querySelector('button.del').addEventListener('click', () => {
         S.pins.splice(i, 1);
         if (S.areaPin >= i && S.areaPin > 0) S.areaPin--;
         S.areaVersion++;
@@ -1025,7 +1031,7 @@
     if (layers.length) add('Painting steps', { type: 'steps' });
     if (layers.length && (S.markVersion || S.pins.length)) add('Before / after', { type: 'compare' });
     else if (S.view.type === 'compare') S.view = { type: 'preview' };
-    layers.forEach((ly, k) => add(`Stencil ${k + 1}`, { type: 'layer', id: ly.p.id }, layerCans(ly)[0].hex));
+    layers.forEach((ly, k) => add(`Stencil ${k + 1}${ly.p.pinned ? ' 📌' : ''}`, { type: 'layer', id: ly.p.id }, layerCans(ly)[0].hex));
   }
 
   function updateViewBar() {
@@ -1050,8 +1056,8 @@
       crop: 'Drag the photo to move it. Drag a yellow corner, scroll, or use the slider to size it. Anything off the canvas is cut away; canvas the photo doesn\'t cover stays bare.',
       mark: 'Paint over the parts that matter most (face, hands, guitar). They get priority for colors and keep more detail.',
       erase: 'Paint to remove important-area marks.',
-      color: 'Click a color that must get its own layer. To use it only in one spot (say, red only on the guitar), then use Color area.',
-      area: 'Paint where this must-have color may be used. Outside the painted area it isn\'t used. A color with no area painted is used everywhere.',
+      color: 'Click a color that must get its own stencil. It is added on top of the normal layers (none given up). To use it only in one spot (say, red only on the guitar), click “everywhere ✎” on its chip in Layers, or use Color area.',
+      area: 'Paint where this must-have color may be used. Outside the painted area the photo keeps its normal layers. A color with no area painted is used everywhere it matches.',
     }[S.tool];
     else if (v.type === 'preview') h = 'What the painted canvas will look like, including bridge gaps. Click a color to open its stencil.';
     else if (v.type === 'compare') h = 'Left: the same settings with that turned off. Right: what you have now. Pink outline = marked areas, numbered dots = must-have colors.';

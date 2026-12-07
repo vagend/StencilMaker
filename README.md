@@ -13,8 +13,8 @@ leaves your computer (no uploads, no account).
 4. **Photo tab** tools:
    - **Move / size photo**: the white box is your canvas. Drag the photo to move it; drag a yellow corner, scroll, or use the **Size** slider to make it bigger or smaller. **Fit whole photo** shrinks it so all of it is on the canvas; **Fill canvas** covers the canvas edge to edge. Canvas the photo doesn't cover stays bare (no paint).
    - **Mark important**: paint over what matters most (a face, hands, the guitar). Those areas get priority for colors and keep more detail. **Erase marks** undoes painting.
-   - **Pick must-have color**: click a color that must get its own layer.
-   - **Color area**: paint where a must-have color may be used (say, red only on the guitar). Outside that area it isn't used. **Use everywhere** removes the area.
+   - **Pick must-have color**: click a color that must get its own stencil. It is added on top of the normal layers; none are given up for it.
+   - **Color area**: paint where a must-have color may be used (say, red only on the stage lights). Outside that area the photo keeps its normal layers. **Use everywhere** removes the area. Each must-have color can have its own area.
 5. **Style**: *Realistic* splits the picture into light-to-shadow layers, each painted in the photo's own color at that brightness. This looks most like the photo. *Photo colors* gives a bolder pop-art look.
 6. **Colors per stencil: Several (spray zones)** (default): a stencil can be sprayed in more than
    one color. Hair, skin and background often have the same brightness but different colors, so
@@ -25,8 +25,10 @@ leaves your computer (no uploads, no account).
 7. **Layers**: *Auto* uses the fewest layers that match the photo at the **Color accuracy** you
    pick, or choose a number yourself. Colors are matched to the photo and sorted lightest to
    darkest, which is the order you spray them.
-   - **Must-have colors**: on the Photo tab, click a color you want for sure (skin, eyes, a
-     logo). It gets its own layer even with very few layers, in either style.
+   - **Must-have (forced) colors**: on the Photo tab, click a color you want for sure (a green
+     mic, red lights, eyes, a logo). Each one is ADDED as an extra stencil: 6 layers plus 2
+     forced colors gives 8 stencils. Click **everywhere ✎** on its chip to paint the region
+     where it may be used; you can force several colors, each with its own region.
    - Click a color swatch to set it to the paint you actually have.
    - Tick **skip** for a color that should stay bare canvas, like a white background.
    - Use ▲▼ to change the paint order.

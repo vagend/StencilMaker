@@ -72,6 +72,7 @@ input[type=color] { padding: 0; width: 40px; height: 26px; }
 .pin { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: 12px; padding: 2px 4px 2px 6px; font-size: 12px; }
 .pin button { border: none; background: none; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0 2px; line-height: 1; }
 .pin button:hover { color: var(--text); }
+.pin button.area { font-size: 11px; border: 1px solid var(--line); border-radius: 8px; padding: 0 5px; }
 .row select { flex: 1; min-width: 0; max-width: 100%; }
 
 .urlbox { display: inline-flex; gap: 4px; }
