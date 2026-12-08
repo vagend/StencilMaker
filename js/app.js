@@ -16,6 +16,7 @@
   const S = {
     img: null, imgId: 0, crop: null,
     view: { type: 'photo' },
+    pz: { z: 1, x: 0, y: 0 },
     palette: [], // in paint order: { id, rgb, hex, origRgb, skip, pinned, actions: [] }
     pins: [],    // must-have colors: { u, v } spot in the photo (0..1), rgb filled in when sampled
     tool: 'crop', // Photo tab tool: crop | mark | erase | color
@@ -156,7 +157,7 @@
   // Must-have colors: the photo's color around each picked spot (after the photo settings).
   function pinColors() {
     const cr = S.crop;
-    const out = [], rad = Math.max(2, Math.round(G.ppm));
+    const out = [], rad = Math.max(1, Math.round(G.ppm / 2));
     for (const pin of S.pins) {
       const sx = pin.u * S.img.naturalWidth, sy = pin.v * S.img.naturalHeight;
       pin.rgb = null; pin.slot = -1;
@@ -690,8 +691,12 @@
     const L = photoLayout(tmpCrop || S.crop), ph = L.photo, c = ctl();
     S.photoLayout = L;
     setSize(L.W, L.H);
-    ctx.save();
+    limitZoom();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = '#7d828b'; ctx.fillRect(0, 0, L.W, L.H);
+    ctx.setTransform(S.pz.z, 0, 0, S.pz.z, -S.pz.x * S.pz.z, -S.pz.y * S.pz.z);
+    ctx.imageSmoothingEnabled = S.pz.z < 3; // zoomed in: show the real photo pixels
+    ctx.save();
     ctx.fillStyle = c.canvasColor; ctx.fillRect(L.pad, L.pad, L.cw, L.ch);
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(S.img, ph.x, ph.y, ph.w, ph.h);
@@ -700,10 +705,10 @@
     // Dim what falls off the canvas.
     ctx.fillStyle = 'rgba(30,32,36,.62)';
     ctx.beginPath(); ctx.rect(0, 0, L.W, L.H); ctx.rect(L.pad, L.pad, L.cw, L.ch); ctx.fill('evenodd');
-    const lw = Math.max(1, cssToCanvas() * 1.5);
+    const lw = Math.max(1 / S.pz.z, pzk() * 1.5);
     ctx.lineWidth = lw * 2; ctx.strokeStyle = '#fff'; ctx.strokeRect(L.pad, L.pad, L.cw, L.ch);
-    ctx.fillStyle = '#fff'; ctx.font = `${Math.round(13 * cssToCanvas())}px system-ui`; ctx.textBaseline = 'bottom';
-    ctx.fillText(`Your canvas: ${fmtLen(toMM(c.width, c.units), c.units)} × ${fmtLen(toMM(c.height, c.units), c.units)}`, L.pad, L.pad - 6 * cssToCanvas());
+    ctx.fillStyle = '#fff'; ctx.font = `${13 * pzk()}px system-ui`; ctx.textBaseline = 'bottom';
+    ctx.fillText(`Your canvas: ${fmtLen(toMM(c.width, c.units), c.units)} × ${fmtLen(toMM(c.height, c.units), c.units)}`, L.pad, L.pad - 6 * pzk());
     if (S.tool === 'crop') {
       ctx.setLineDash([8 * lw, 6 * lw]); ctx.lineWidth = lw; ctx.strokeStyle = '#ffd23f';
       ctx.strokeRect(ph.x, ph.y, ph.w, ph.h); ctx.setLineDash([]);
@@ -713,6 +718,7 @@
     }
     ctx.restore();
     drawPins(ph);
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.imageSmoothingEnabled = true;
     if (!tmpCrop) syncPhotoSize();
   }
   // A must-have color's area: stripes in its color and white, so it shows on any photo.
@@ -737,7 +743,23 @@
   }
 
   const cssToCanvas = () => { const w = canvas.getBoundingClientRect().width; return w ? canvas.width / w : 1; };
-  const handleSize = () => 12 * cssToCanvas();
+  // Photo tab view zoom (only how it's shown: the photo's place on the canvas doesn't change).
+  // S.pz.z = magnification, S.pz.x/y = the layout point at the canvas's top-left corner.
+  const pzk = () => cssToCanvas() / S.pz.z; // layout units per screen pixel
+  const handleSize = () => 12 * pzk();
+  const unzoom = p => ({ x: S.pz.x + p.x / S.pz.z, y: S.pz.y + p.y / S.pz.z });
+  function limitZoom() {
+    const L = S.photoLayout || photoLayout(), z = S.pz.z = clamp(S.pz.z, 1, 24);
+    S.pz.x = clamp(S.pz.x, 0, L.W - L.W / z); S.pz.y = clamp(S.pz.y, 0, L.H - L.H / z);
+  }
+  // Zoom the view by f about canvas point (px, py) (canvas pixels).
+  function zoomView(f, px, py) {
+    const a = unzoom({ x: px, y: py });
+    S.pz.z *= f;
+    S.pz.z = clamp(S.pz.z, 1, 24);
+    S.pz.x = a.x - px / S.pz.z; S.pz.y = a.y - py / S.pz.z;
+    limitZoom(); drawPhoto(); updateViewBar();
+  }
 
   // Largest centered crop with the chosen shape (height / width): the photo fills the canvas.
   function shapeCrop(ratio) {
@@ -778,7 +800,7 @@
   }
 
   function drawPins(ph) {
-    const r = Math.max(6, canvas.width / 90);
+    const r = Math.max(6, canvas.width / 90) / S.pz.z;
     ctx.save();
     S.pins.forEach((pin, i) => {
       const x = ph.x + pin.u * ph.w, y = ph.y + pin.v * ph.h;
@@ -1193,6 +1215,7 @@
 
   function updateViewBar() {
     const v = S.view, isLayer = v.type === 'layer';
+    $('zoomPct').textContent = Math.round(S.pz.z * 100) + '%'; $('zoomFit').disabled = S.pz.z <= 1; $('zoomOut').disabled = S.pz.z <= 1;
     $('undo').hidden = $('clearEdits').hidden = $('downloadLayer').hidden = !isLayer;
     $('photoTools').hidden = v.type !== 'photo';
     for (const b of document.querySelectorAll('#photoTools [data-tool]')) b.classList.toggle('active', b.dataset.tool === S.tool);
@@ -1211,10 +1234,10 @@
     let h = '';
     if (v.type === 'photo') h = {
       crop: 'Drag the photo to move it. Drag a yellow corner, scroll, or use the slider to size it. Anything off the canvas is cut away; canvas the photo doesn\'t cover stays bare.',
-      mark: 'Paint over the parts that matter most (face, hands, guitar). They get priority for colors and keep more detail.',
+      mark: 'Scroll to zoom in. Paint over the parts that matter most (face, hands, guitar). They get priority for colors and keep more detail.',
       erase: 'Paint to remove important-area marks.',
-      color: 'Click a color that must get its own stencil. It is added on top of the normal layers (none given up). To use it only in one spot (say, red only on the guitar), click “everywhere ✎” on its chip in Layers, or use Color area.',
-      area: 'Paint where this must-have color may be used. Outside the painted area the photo keeps its normal layers. A color with no area painted is used everywhere it matches.',
+      color: 'Scroll or + to zoom in for precision (right-drag or Space+drag to move around). Click a color that must get its own stencil. It is added on top of the normal layers (none given up). To use it only in one spot (say, red only on the guitar), click “everywhere ✎” on its chip in Layers, or use Color area.',
+      area: 'Scroll or + to zoom in for precise edges (right-drag or Space+drag to move around). Paint where this must-have color may be used. Outside the painted area the photo keeps its normal layers. A color with no area painted is used everywhere it matches.',
     }[S.tool];
     else if (v.type === 'preview') h = touchups.length ? 'What the painted canvas will look like after the touch-ups fill the bridge lines. Click a color to open its stencil.' : 'What the painted canvas will look like, including bridge gaps. Click a color to open its stencil.';
     else if (v.type === 'compare') h = 'Left: the same settings with that turned off. Right: what you have now. Pink outline = marked areas, numbered dots = must-have colors.';
@@ -1304,31 +1327,37 @@
     m.save();
     m.globalCompositeOperation = erase ? 'destination-out' : 'source-over';
     m.strokeStyle = 'rgb(255,40,90)'; m.lineCap = 'round';
-    m.lineWidth = +$('brushSize').value * cssToCanvas() * sc;
+    m.lineWidth = +$('brushSize').value * pzk() * sc;
     m.beginPath(); m.moveTo(mx(a), my(a)); m.lineTo(mx(b) + 0.01, my(b)); m.stroke();
     m.restore();
   }
 
   canvas.addEventListener('pointerdown', e => {
     if (!S.img) return;
-    const p = toCanvas(e);
+    const photoV = S.view.type === 'photo', p = photoV ? unzoom(toCanvas(e)) : toCanvas(e);
     drag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, sx: p.x, sy: p.y, cx: e.clientX, cy: e.clientY };
-    if (S.view.type === 'photo') drag.mode = photoDragStart(p);
+    if (photoV && (e.button === 1 || e.button === 2 || spaceDown)) { e.preventDefault(); drag.mode = 'pan'; drag.pz = { ...S.pz }; canvas.style.cursor = 'grabbing'; }
+    else if (photoV) drag.mode = photoDragStart(p);
     canvas.setPointerCapture(e.pointerId);
     if (drag.mode === 'paint') drawPhoto();
   });
   canvas.addEventListener('pointermove', e => {
     if (!drag) {
       if (S.view.type === 'photo' && S.tool === 'crop' && S.img) {
-        const p = toCanvas(e), hs = handleSize() * 1.3;
+        const p = unzoom(toCanvas(e)), hs = handleSize() * 1.3;
         const nearCorner = photoCorners(photoLayout().photo).some(c => Math.abs(p.x - c[0]) < hs && Math.abs(p.y - c[1]) < hs);
         canvas.style.cursor = nearCorner ? 'nwse-resize' : 'move';
       }
       return;
     }
-    const p = toCanvas(e);
-    const prev = { x: drag.x1, y: drag.y1 };
     const photo = S.view.type === 'photo';
+    if (photo && drag.mode === 'pan') {
+      const k = cssToCanvas() / S.pz.z;
+      S.pz.x = drag.pz.x - (e.clientX - drag.cx) * k; S.pz.y = drag.pz.y - (e.clientY - drag.cy) * k;
+      limitZoom(); drawPhoto(); return;
+    }
+    const p = photo ? unzoom(toCanvas(e)) : toCanvas(e);
+    const prev = { x: drag.x1, y: drag.y1 };
     drag.x1 = photo ? p.x : clamp(p.x, 0, canvas.width); drag.y1 = photo ? p.y : clamp(p.y, 0, canvas.height);
     if (photo) {
       if (drag.mode === 'paint') { paintMark(prev, { x: drag.x1, y: drag.y1 }); if (S.tool !== 'area') S.markVersion = S.markVersion || 1; drawPhoto(); }
@@ -1339,6 +1368,13 @@
   });
   // Never let the browser's own drag-and-drop take over a drag on the picture.
   canvas.addEventListener('dragstart', e => e.preventDefault());
+  let spaceDown = false;
+  addEventListener('keydown', e => { if (e.code === 'Space' && S.view.type === 'photo' && !/INPUT|SELECT|TEXTAREA|BUTTON/.test(document.activeElement.tagName)) { spaceDown = true; e.preventDefault(); canvas.style.cursor = 'grab'; } });
+  addEventListener('keyup', e => { if (e.code === 'Space') { spaceDown = false; canvas.style.cursor = S.tool === 'crop' ? 'move' : 'crosshair'; } });
+  canvas.addEventListener('contextmenu', e => { if (S.view.type === 'photo') e.preventDefault(); });
+  $('zoomIn').addEventListener('click', () => zoomView(1.6, canvas.width / 2, canvas.height / 2));
+  $('zoomOut').addEventListener('click', () => zoomView(1 / 1.6, canvas.width / 2, canvas.height / 2));
+  $('zoomFit').addEventListener('click', () => { S.pz = { z: 1, x: 0, y: 0 }; drawPhoto(); updateViewBar(); });
   canvas.addEventListener('pointercancel', () => { if (drag && drag.mode === 'paint') { paintDone(); schedule(0); } drag = null; if (S.img) render(); });
   canvas.addEventListener('pointerup', e => {
     if (!drag) return;
@@ -1348,6 +1384,7 @@
     if (v.type === 'photo') {
       if (d.mode === 'paint') { paintDone(); drawPhoto(); updateViewBar(); renderPins(); schedule(0); return; }
       if (d.mode === 'none') return;
+      if (d.mode === 'pan') { canvas.style.cursor = S.tool === 'crop' ? 'move' : 'crosshair'; return; }
       if (d.mode === 'click') { if (!moved) { const ph = photoLayout().photo; addPin((d.x0 - ph.x) / ph.w, (d.y0 - ph.y) / ph.h); } return; }
       if (!moved) { drawPhoto(); return; }
       S.crop = dragCrop(d);
@@ -1492,7 +1529,7 @@
     const img = new Image();
     if (fromUrl) img.crossOrigin = 'anonymous'; // needed so the page may read the pixels
     img.onload = async () => {
-      S.img = img; S.imgId++; S.palette = []; S.pins = []; S.canOverride = {}; S.view = { type: 'photo' };
+      S.img = img; S.imgId++; S.pz = { z: 1, x: 0, y: 0 }; S.palette = []; S.pins = []; S.canOverride = {}; S.view = { type: 'photo' };
       S.name = name || 'stencil'; S.imgBlob = blob || null;
       const sc = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
       S.mark = document.createElement('canvas');
@@ -1687,8 +1724,11 @@
   canvas.addEventListener('wheel', e => {
     if (!S.img || S.view.type !== 'photo') return;
     e.preventDefault();
-    const p = toCanvas(e);
-    zoomPhoto(Math.exp(-clamp(e.deltaY, -200, 200) * 0.0015), p.x, p.y);
+    const p = toCanvas(e), f = Math.exp(-clamp(e.deltaY, -200, 200) * 0.0015);
+    // Move / size: scrolling sizes the photo (Ctrl/Cmd+scroll zooms the view).
+    // Other tools: scrolling zooms the view so you can pick and paint precisely.
+    if (S.tool === 'crop' && !e.ctrlKey && !e.metaKey) { const q = unzoom(p); zoomPhoto(f, q.x, q.y); }
+    else zoomView(f, p.x, p.y);
   }, { passive: false });
   // A new width × height shape: keep the photo where it was, at the same size on the canvas
   // (if it filled the canvas before, it still does).

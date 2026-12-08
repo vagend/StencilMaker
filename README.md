@@ -13,6 +13,7 @@ leaves your computer (no uploads, no account).
 4. **Photo tab** tools:
    - **Move / size photo**: the white box is your canvas. Drag the photo to move it; drag a yellow corner, scroll, or use the **Size** slider to make it bigger or smaller. **Fit whole photo** shrinks it so all of it is on the canvas; **Fill canvas** covers the canvas edge to edge. Canvas the photo doesn't cover stays bare (no paint).
    - **Mark important**: paint over what matters most (a face, hands, the guitar). Those areas get priority for colors and keep more detail. **Erase marks** undoes painting.
+   - **Zoom**: scroll (or the − / + buttons) to zoom in on the photo, so you can pick colors and paint areas precisely. Right-drag, middle-drag or Space+drag moves around; **Whole view** zooms back out. In Move / size, scrolling sizes the photo instead (Ctrl/Cmd+scroll zooms).
    - **Pick must-have color**: click a color that must get its own stencil. It is added on top of the normal layers; none are given up for it.
    - **Color area**: paint where a must-have color may be used (say, red only on the stage lights). Outside that area the photo keeps its normal layers. **Use everywhere** removes the area. Each must-have color can have its own area.
 5. **Style**: *Realistic* splits the picture into light-to-shadow layers, each painted in the photo's own color at that brightness. This looks most like the photo. *Photo colors* gives a bolder pop-art look.

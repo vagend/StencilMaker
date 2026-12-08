@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stencil Maker</title>
-<link rel="stylesheet" href="style.css?v=20261209">
+<link rel="stylesheet" href="style.css?v=20261210">
 </head>
 <body>
 <header class="top">
@@ -140,6 +140,10 @@
           <button id="fitPhoto" class="btn small" title="Shrink the photo so all of it is on the canvas">Fit whole photo</button>
           <button id="fillPhoto" class="btn small" title="Photo covers the whole canvas, edges trimmed">Fill canvas</button>
         </span>
+        <span class="tools" id="zoomWrap" title="Zoom in to pick colors and paint areas precisely. Scroll zooms too (Ctrl+scroll in Move / size). Right-drag, middle-drag or Space+drag moves around.">
+          <button id="zoomOut" class="btn small">−</button><output id="zoomPct" class="brush">100%</output><button id="zoomIn" class="btn small">+</button>
+          <button id="zoomFit" class="btn small">Whole view</button>
+        </span>
         <label id="brushWrap" class="brush">Brush <input type="range" id="brushSize" min="5" max="120" value="40"></label>
         <button id="clearMarks" class="btn small">Clear marks</button>
       </span>
@@ -157,12 +161,12 @@
     </div>
   </section>
 </main>
-<script src="js/quantize.js?v=20261209"></script>
-<script src="js/filters.js?v=20261209"></script>
-<script src="js/stencil.js?v=20261209"></script>
-<script src="js/zones.js?v=20261209"></script>
-<script src="js/trace.js?v=20261209"></script>
-<script src="js/zip.js?v=20261209"></script>
-<script src="js/app.js?v=20261209"></script>
+<script src="js/quantize.js?v=20261210"></script>
+<script src="js/filters.js?v=20261210"></script>
+<script src="js/stencil.js?v=20261210"></script>
+<script src="js/zones.js?v=20261210"></script>
+<script src="js/trace.js?v=20261210"></script>
+<script src="js/zip.js?v=20261210"></script>
+<script src="js/app.js?v=20261210"></script>
 </body>
 </html>
