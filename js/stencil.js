@@ -227,7 +227,7 @@ const Stencil = (() => {
       if ((x > 0 && m[p - 1]) || (x < W - 1 && m[p + 1]) || (p >= W && m[p - W]) || (p < N - W && m[p + W])) buckets[0].push(p);
     }
     const OFF = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
-    const step = (n, diag) => (cover && cover[n] ? (diag ? 6 : 4) : (diag ? 14 : 10));
+    const step = (n, diag) => (cover && cover[n] ? (diag ? 3 : 2) : (diag ? 14 : 10)); // covered: 5× cheaper
     let pending = buckets[0].length;
     for (let d = 0; pending > 0; d++) {
       const b = buckets[d];

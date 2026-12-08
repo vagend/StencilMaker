@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stencil Maker</title>
-<link rel="stylesheet" href="style.css?v=20261208">
+<link rel="stylesheet" href="style.css?v=20261209">
 </head>
 <body>
 <header class="top">
@@ -98,6 +98,15 @@
         </select></div>
       <p class="hint" id="bridgeHint"></p>
       <div class="row" id="bridgeRow"><label for="bridgeWidth">Bridge width</label><input type="range" id="bridgeWidth" min="0.8" max="5" step="0.1" value="2"><output></output></div>
+      <div class="row" id="touchRow"><label for="touchUp">Bridge touch-up</label>
+        <select id="touchUp">
+          <option value="0">Off</option>
+          <option value="1" selected>1 last stencil</option>
+          <option value="2">2 last stencils</option>
+          <option value="3">3 last stencils</option>
+          <option value="99">As many as needed (fills every line)</option>
+        </select></div>
+      <p class="hint" id="touchHint">Bridges are routed where a later stencil paints over them. The lines still showing are filled by touch-up stencils sprayed last, each in one paint that's close to the lines it fills.</p>
       <div class="row" id="extraRow"><label for="extraBridges">Extra bridges</label><input type="checkbox" id="extraBridges" checked><span class="hint inline">on bigger pieces, so they don't flap</span></div>
       <div class="row"><label for="smoothCurves">Curve smoothing</label><input type="range" id="smoothCurves" min="0.5" max="3" step="0.25" value="1.25"><output></output></div>
     </details>
@@ -148,12 +157,12 @@
     </div>
   </section>
 </main>
-<script src="js/quantize.js?v=20261208"></script>
-<script src="js/filters.js?v=20261208"></script>
-<script src="js/stencil.js?v=20261208"></script>
-<script src="js/zones.js?v=20261208"></script>
-<script src="js/trace.js?v=20261208"></script>
-<script src="js/zip.js?v=20261208"></script>
-<script src="js/app.js?v=20261208"></script>
+<script src="js/quantize.js?v=20261209"></script>
+<script src="js/filters.js?v=20261209"></script>
+<script src="js/stencil.js?v=20261209"></script>
+<script src="js/zones.js?v=20261209"></script>
+<script src="js/trace.js?v=20261209"></script>
+<script src="js/zip.js?v=20261209"></script>
+<script src="js/app.js?v=20261209"></script>
 </body>
 </html>

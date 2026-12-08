@@ -51,7 +51,7 @@
       canvasColor: $('canvasColor').value,
       baseCoat: $('baseCoat').value,
       minDetail: +$('minDetail').value, bridgeWidth: +$('bridgeWidth').value,
-      bridgeMode: $('bridgeMode').value, extraBridges: $('extraBridges').checked,
+      bridgeMode: $('bridgeMode').value, extraBridges: $('extraBridges').checked, touchUp: +$('touchUp').value,
       smoothCurves: +$('smoothCurves').value,
       get cropShape() { return String(this.height / this.width); }, // picture shape: height / width
     };
@@ -370,6 +370,63 @@
     return out;
   }
 
+  // ---------- bridge touch-up ----------
+  // Bridges leave thin unpainted lines. Most run where a later stencil paints over them
+  // anyway; the ones still showing at the end get filled through touch-up stencils sprayed
+  // last: one per paint that has lines to fill, holes only on those lines.
+  let touchups = [], touchLeft = 0;
+  function buildTouchups(c) {
+    touchLeft = 0;
+    if (!c.touchUp || (c.bridgeMode !== 'auto' && c.bridgeMode !== 'assist') || !layers.length) return [];
+    const { W, H } = G, N = W * H, minPx = c.minDetail * G.ppm;
+    const byId = []; layers.forEach(ly => { byId[ly.p.id] = ly; });
+    const groups = new Map(), want = new Int16Array(N).fill(-1); // want: group index each pixel should have
+    const gap = new Uint8Array(N);
+    for (let i = 0; i < N; i++) {
+      const ly = byId[solid[i]];
+      if (!ly) continue;
+      const cn = layerCans(ly), col = Z && Z.byId[ly.p.id] ? Z.cans[Z.byId[ly.p.id].can ? Z.byId[ly.p.id].can[i] : Z.byId[ly.p.id].list[0]] : cn[0];
+      let g = groups.get(col.hex);
+      if (!g) { g = { can: col, idx: groups.size, n: 0 }; groups.set(col.hex, g); }
+      want[i] = g.idx;
+      if (!ly.want[i] || ly.open[i]) continue;
+      let hidden = false;
+      for (let j = ly.index + 1; j < layers.length && !hidden; j++) if (layers[j].open[i]) hidden = true;
+      if (!hidden) { gap[i] = 1; g.n++; }
+    }
+    // Group the lines' paints into at most c.touchUp touch-ups: each touch-up uses the paint
+    // most of its lines need, and fills only lines whose paint is close to it (ΔE ≤ 22),
+    // so a dark line never gets a light paint.
+    const pad = Math.max(1, 0.5 * G.ppm), minArea = Math.max(2, (0.5 * G.ppm) ** 2), REACH = 22;
+    const gs = [...groups.values()].filter(g => g.n >= minArea).map(g => ({ ...g, lab: Quant.rgbToLab(g.can.rgb) }));
+    const dE = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    const picks = [];
+    const left = gs.slice().sort((a, b) => b.n - a.n);
+    while (left.length && picks.length < c.touchUp) {
+      // the paint that fills the most line pixels among what's left
+      let best = null, bn = 0;
+      for (const g of left) { const n = left.reduce((s2, h) => s2 + (dE(g.lab, h.lab) <= REACH ? h.n : 0), 0); if (n > bn) { bn = n; best = g; } }
+      const mem = left.filter(h => dE(best.lab, h.lab) <= REACH);
+      picks.push({ can: best.can, members: new Set(mem.map(h => h.idx)), n: bn });
+      for (const h of mem) left.splice(left.indexOf(h), 1);
+    }
+    touchLeft = left.reduce((s2, h) => s2 + h.n, 0);
+    const out = [];
+    for (const pk of picks) {
+      let m = new Uint8Array(N);
+      for (let i = 0; i < N; i++) if (gap[i] && pk.members.has(want[i])) m[i] = 1;
+      // a little overlap so the line fills cleanly, but never onto another color group
+      m = Stencil.dilate(m, W, H, pad);
+      for (let i = 0; i < N; i++) if (!pk.members.has(want[i])) m[i] = 0;
+      const tu = { can: pk.can, m, px: pk.n, index: out.length };
+      let sheets = null;
+      const cm = { ...c, bridgeMode: 'auto' };
+      Object.defineProperty(tu, 'sheets', { get: () => sheets || (sheets = G.tiles.map(t => buildSheet(m, t, { actions: [] }, cm, Math.max(1.5, c.bridgeWidth * G.ppm), minPx, null))) });
+      out.push(tu);
+    }
+    return out;
+  }
+
   // ---------- layers ----------
   // The base coat has no stencil, but if it has extra zone paints (say yellow hair on a cream
   // base) those still get masks, laid straight on the base coat.
@@ -397,6 +454,7 @@
       }
       m = Stencil.open(m, W, H, minPx / 2);
       m = Stencil.close(m, W, H, minPx / 2);
+      const want = m.slice(); // what this stencil would open with no bridges
       for (const a of p.actions) {
         if (a.type === 'bridge') Stencil.thickLine(m, W, H, a.x1 * W, a.y1 * H, a.x2 * W, a.y2 * H, bridgePx / 2, 0, null);
       }
@@ -405,7 +463,7 @@
         cover = new Uint8Array(N);
         for (let i = 0; i < N; i++) cover[i] = rank[solid[i]] > k ? 1 : 0;
       }
-      const ly = { p, index: k, open: new Uint8Array(N), islands: new Uint8Array(N), bridges: new Uint8Array(N), sheets: [], loose: 0, bridgeCount: 0 };
+      const ly = { p, index: k, want, open: new Uint8Array(N), islands: new Uint8Array(N), bridges: new Uint8Array(N), sheets: [], loose: 0, bridgeCount: 0 };
       for (const t of G.tiles) {
         const sh = buildSheet(m, t, p, c, bridgePx, minPx, cover);
         ly.sheets.push(sh);
@@ -538,6 +596,7 @@
       if (Z) applyCanOverrides(Z);
       layers = buildLayers(c);
       baseLayer = buildBaseLayer(c);
+      touchups = buildTouchups(c);
       $('exportZip').disabled = layers.length === 0; $('saveProject').disabled = false;
       render();
       const loose = layers.reduce((n, l) => n + l.loose, 0);
@@ -547,10 +606,13 @@
       if (c.nColors === 'auto') msg += ` (auto)`;
       if (nf) msg += ` + ${nf} forced color${nf === 1 ? '' : 's'}`;
       if (S.palette.some(p => p.base)) msg += ' + base coat';
+      if (touchups.length) msg += ` + ${touchups.length} touch-up${touchups.length === 1 ? '' : 's'}`;
       const none = S.pins.map((p, i) => p.slot >= 0 && forcedCounts && !forcedCounts[quant.K0 + p.slot] ? i + 1 : 0).filter(Boolean);
       const tot = forcedCounts ? forcedCounts.reduce((a, b) => a + b, 0) : 0;
       const wide = S.pins.map((p, i) => p.slot >= 0 && !p.areaUsed && forcedCounts && forcedCounts[quant.K0 + p.slot] > 0.04 * tot ? i + 1 : 0).filter(Boolean);
       let warn = '';
+      const leftMM = touchLeft / (G.ppm * G.ppm * Math.max(0.5, c.bridgeWidth));
+      if (leftMM > 50) warn += ` · about ${Math.round(leftMM / 25.4)} in of bridge lines stay unpainted: another touch-up fills more`;
       if (wide.length) warn += ` · must-have ${wide.join(', ')} spreads over much of the picture: click “everywhere ✎” to paint where it belongs`;
       if (none.length) warn += ` · must-have ${none.join(', ')} found nothing like it${S.pins.some(p => p.areaUsed) ? ' in its area' : ''}`;
       if (sheets > 1) msg += ` × ${sheets} sheets each`;
@@ -740,6 +802,7 @@
       const o = ly.open;
       for (let i = 0; i < W * H; i++) if (o[i]) { const q = paintAt(ly, i); d[i * 4] = q[0]; d[i * 4 + 1] = q[1]; d[i * 4 + 2] = q[2]; }
     }
+    for (const tu of touchups) { const q = tu.can.rgb; for (let i = 0; i < W * H; i++) if (tu.m[i]) { d[i * 4] = q[0]; d[i * 4 + 1] = q[1]; d[i * 4 + 2] = q[2]; } }
     ctx.putImageData(img, 0, 0);
     base = img;
     drawTileLines();
@@ -892,6 +955,7 @@
       out.push({ ly, can: cans[0], mask: null, more: cans.length > 1 });
       for (const mk of ly.masks || []) out.push({ ly, can: mk.can, mask: mk });
     });
+    for (const tu of touchups) out.push({ touch: tu, can: tu.can });
     return out;
   }
   function drawSteps() {
@@ -932,6 +996,25 @@
         for (let i = 0; i < G.W * G.H; i++) { ad[i * 4] = r; ad[i * 4 + 1] = g; ad[i * 4 + 2] = b; }
         ax.putImageData(aimg, 0, 0);
         ctx.fillStyle = can.hex; ctx.fillRect(x0 + gap, y0 + head, tw, th);
+        ctx.drawImage(after, x0 + gap * 2 + tw, y0 + head, tw, th);
+        S.stepCards.push({ x: x0, y: y0, w: cardW, h: cardH, id: null });
+        return;
+      }
+      if (sp.touch) {
+        const tu = sp.touch;
+        ctx.fillText(`${k + 1}. Touch-up ${tu.index + 1}: spray ${name}`, x0 + gap + fs + 14, y0 + 13 + fs / 2, cardW - 3 * gap - fs - 6);
+        ctx.font = `${Math.max(11, fs - 4)}px system-ui`; ctx.fillStyle = dark ? '#9aa2ae' : '#5d6573';
+        ctx.fillText('Fills the bridge lines still showing. Line it up by the + marks, spray lightly.', x0 + gap, y0 + 22 + fs, cardW - 2 * gap);
+        const [m0, m1] = sheetColors(can.rgb), tm = tu.m;
+        for (let y = 0, i = 0; y < G.H; y++) for (let x = 0; x < G.W; x++, i++) {
+          const q = tm[i] ? can.rgb : (x + y) % 14 < 3 ? m1 : m0;
+          d[i * 4] = q[0]; d[i * 4 + 1] = q[1]; d[i * 4 + 2] = q[2]; d[i * 4 + 3] = 255;
+        }
+        fx.putImageData(img, 0, 0);
+        const [r, g, b] = can.rgb;
+        for (let i = 0; i < G.W * G.H; i++) if (tm[i]) { ad[i * 4] = r; ad[i * 4 + 1] = g; ad[i * 4 + 2] = b; }
+        ax.putImageData(aimg, 0, 0);
+        ctx.drawImage(full, x0 + gap, y0 + head, tw, th);
         ctx.drawImage(after, x0 + gap * 2 + tw, y0 + head, tw, th);
         S.stepCards.push({ x: x0, y: y0, w: cardW, h: cardH, id: null });
         return;
@@ -986,7 +1069,7 @@
     const c = ctl();
     document.querySelector('#margin + .unit').textContent = c.units;
     $('accuracyRow').hidden = c.nColors !== 'auto';
-    $('bridgeRow').hidden = $('extraRow').hidden = c.bridgeMode !== 'auto' && c.bridgeMode !== 'assist';
+    $('bridgeRow').hidden = $('extraRow').hidden = $('touchRow').hidden = $('touchHint').hidden = c.bridgeMode !== 'auto' && c.bridgeMode !== 'assist';
     $('bridgeHint').textContent = {
       keep: 'Best for photos: no bridge lines in the picture. Cut from adhesive stencil vinyl, weed out the holes, and use transfer tape to lay each layer down. The tape keeps every separate piece in its place. Each stencil is used once.',
       auto: 'For reusable stencils (Mylar, stencil film). Bridges leave thin unpainted lines.',
@@ -1133,7 +1216,7 @@
       color: 'Click a color that must get its own stencil. It is added on top of the normal layers (none given up). To use it only in one spot (say, red only on the guitar), click “everywhere ✎” on its chip in Layers, or use Color area.',
       area: 'Paint where this must-have color may be used. Outside the painted area the photo keeps its normal layers. A color with no area painted is used everywhere it matches.',
     }[S.tool];
-    else if (v.type === 'preview') h = 'What the painted canvas will look like, including bridge gaps. Click a color to open its stencil.';
+    else if (v.type === 'preview') h = touchups.length ? 'What the painted canvas will look like after the touch-ups fill the bridge lines. Click a color to open its stencil.' : 'What the painted canvas will look like, including bridge gaps. Click a color to open its stencil.';
     else if (v.type === 'compare') h = 'Left: the same settings with that turned off. Right: what you have now. Pink outline = marked areas, numbered dots = must-have colors.';
     else if (v.type === 'steps') h = 'Every spray in order. Left: the stencil or mask you lay down (color = where that paint goes through). Right: the canvas after that spray. Click a step to open its stencil.';
     let head = '';
@@ -1298,16 +1381,16 @@
 
   // ---------- export ----------
   function sheetSVG(sh, ly, c, mk) {
-    const k = 1 / G.ppm, w = sh.SW * k, h = sh.SH * k, n = Trace.num, fill = mk ? mk.can.hex : layerCans(ly)[0].hex;
+    const k = 1 / G.ppm, w = sh.SW * k, h = sh.SH * k, n = Trace.num, fill = mk ? mk.can.hex : ly.touch ? ly.can.hex : layerCans(ly)[0].hex;
     const d = `M0 0H${n(w)}V${n(h)}H0Z` + Trace.maskToPath(sh.s, sh.SW, sh.SH, c.smoothCurves, k);
     return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${n(w)}mm" height="${n(h)}mm" viewBox="0 0 ${n(w)} ${n(h)}">
-<title>${ly.base ? 'Base coat' : `Stencil ${ly.index + 1} of ${layers.length}`}${mk ? ` mask ${mk.can.letter} (${mk.can.hex})` : ''}${G.tiles.length > 1 ? ` sheet row ${sh.t.r + 1} col ${sh.t.c + 1}` : ''}</title>
+<title>${ly.touch ? `Touch-up ${ly.index + 1} (${ly.can.hex})` : ly.base ? 'Base coat' : `Stencil ${ly.index + 1} of ${layers.length}`}${mk ? ` mask ${mk.can.letter} (${mk.can.hex})` : ''}${G.tiles.length > 1 ? ` sheet row ${sh.t.r + 1} col ${sh.t.c + 1}` : ''}</title>
 <path fill="${fill}" fill-rule="evenodd" stroke="#000000" stroke-width="0.2" d="${d}"/>
 </svg>
 `;
   }
-  const fileName = (ly, sh, mk) => (ly.base ? 'basecoat' : `stencil${ly.index + 1}-of-${layers.length}`) + (mk ? `_mask${mk.can.letter}` : '') +
+  const fileName = (ly, sh, mk) => (ly.touch ? `touchup${ly.index + 1}-of-${touchups.length}` : ly.base ? 'basecoat' : `stencil${ly.index + 1}-of-${layers.length}`) + (mk ? `_mask${mk.can.letter}` : '') +
     (G.tiles.length > 1 ? `_row${sh.t.r + 1}-col${sh.t.c + 1}` : '') + '.svg';
   // Every cut file of a stencil: its sheets, then its zone masks' sheets.
   const layerFiles = (ly, c) => [
@@ -1337,6 +1420,7 @@
       '', 'SPRAY ORDER (let each coat dry before the next):',
       ...sprays().map((sp, k) => {
         const nm = sp.can.letter ? `paint ${sp.can.letter} (${sp.can.hex})` : sp.can.hex;
+        if (sp.touch) return `  ${k + 1}. Touch-up ${sp.touch.index + 1}: lay it on by the + marks, spray ${nm} lightly to fill the bridge lines.   ${sp.touch.sheets.map(s => fileName({ touch: true, index: sp.touch.index }, s)).join(', ')}`;
         if (sp.base) return `  ${k + 1}. Base coat: paint the whole canvas ${nm} (roller, brush or spray). No stencil.`;
         if (sp.ly.base) return `  ${k + 1}. On the dry base coat (no stencil), lay mask ${sp.can.letter}, spray ${nm}, lift the mask.   ${sp.mask.sheets.map(s => fileName(sp.ly, s, sp.mask)).join(', ')}`;
         return sp.mask
@@ -1363,6 +1447,10 @@
     await new Promise(r => setTimeout(r, 30));
     const c = ctl(), enc = new TextEncoder(), files = [];
     for (const ly of baseLayer ? [baseLayer, ...layers] : layers) for (const f of layerFiles(ly, c)) files.push({ name: f.name, data: enc.encode(f.svg) });
+    for (const tu of touchups) {
+      const tl = { touch: true, index: tu.index, can: tu.can, p: { hex: tu.can.hex, rgb: tu.can.rgb } };
+      for (const sh of tu.sheets) files.push({ name: fileName(tl, sh), data: enc.encode(sheetSVG(sh, tl, c)) });
+    }
     files.push({ name: 'paint-guide.txt', data: enc.encode(guideText(c)) });
     const prevView = S.view;
     S.view = { type: 'preview' }; drawPreview();
@@ -1650,7 +1738,7 @@
     updateSideInfo(); schedule();
   });
   window.addEventListener('resize', () => { if (!S.img) return; if (S.view.type === 'steps') drawSteps(); else if (S.view.type === 'compare') drawCompare(); fitCanvas(); });
-  window.StencilApp = { get dbg() { return { solid, prep, bins, quant, imp, outside, keys }; }, S, makeProject, openProject, get layers() { return layers; }, get G() { return G; }, loadFile, exportZip, sheetSVG, guideText, ctl };
+  window.StencilApp = { get dbg() { return { solid, prep, bins, quant, imp, outside, keys, touchups }; }, S, makeProject, openProject, get layers() { return layers; }, get G() { return G; }, loadFile, exportZip, sheetSVG, guideText, ctl };
   updateSideInfo();
   offerResume();
 })();

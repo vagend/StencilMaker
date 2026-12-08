@@ -47,7 +47,11 @@ leaves your computer (no uploads, no account).
      the sheet, routed where a later coat will cover them when possible.
    - *Show me, I'll fix them*: loose pieces are red. On a Stencil tab, drag across a gap to
      add a bridge, or click a piece to let it fall out. Ctrl/Cmd+Z undoes.
-10. **Painted preview** shows the finished result, including bridge gaps. **Painting steps** shows
+   - **Bridge touch-up**: bridges run under later stencils wherever they can. The bridge lines
+     still showing are filled by touch-up stencils sprayed last (1 by default, up to 3 or as
+     many as needed). Each touch-up uses one of your paints and only fills lines whose color
+     is close to it; the status line says how much is left unfilled.
+10. **Painted preview** shows the finished result, including any bridge gaps left after the touch-ups. **Painting steps** shows
    every stencil in spray order next to the canvas after that coat. **Before / after** (once you
    mark areas or pick must-have colors) shows the same settings with and without them, side by side. On a **Stencil** tab, the
    holes you spray through are shown in that layer's paint color, the stencil material is hatched
