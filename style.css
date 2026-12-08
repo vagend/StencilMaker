@@ -92,3 +92,7 @@ input[type=color] { padding: 0; width: 40px; height: 26px; }
 .can { display: inline-flex; flex-direction: column; align-items: center; font-size: 10px; font-weight: 600; color: var(--muted); line-height: 1.1; }
 .can input[type=color] { width: 24px; height: 20px; }
 #maskBtns .btn.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+
+.basebtn { font-size: 11px; border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--muted); cursor: pointer; padding: 0 5px; }
+.basebtn.on { background: var(--accent, #2e6be6); border-color: transparent; color: #fff; }
+#layerList li.baserow .name { font-weight: 600; }

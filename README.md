@@ -30,6 +30,11 @@ leaves your computer (no uploads, no account).
      forced colors gives 8 stencils. Click **everywhere ✎** on its chip to paint the region
      where it may be used; you can force several colors, each with its own region.
    - Click a color swatch to set it to the paint you actually have.
+   - **Base coat** (marked B): one color is painted over the whole canvas first with a roller
+     or spray, so it needs no stencil: one less stencil to cut for the same picture. With
+     Stacked layering it's the first (lightest) color, otherwise the color that covers the
+     most. Click **base** on another color to choose it yourself, or set Base coat to None.
+     If the base color has extra spray-zone paints, their masks go straight on the base coat.
    - Tick **skip** for a color that should stay bare canvas, like a white background.
    - Use ▲▼ to change the paint order.
 8. **Cricut mat**: 12×12 or 12×24 (or roll for Maker 3 / Explore 3). Anything bigger than the mat is cut in
