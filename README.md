@@ -30,6 +30,12 @@ leaves your computer (no uploads, no account).
      mic, red lights, eyes, a logo). Each one is ADDED as an extra stencil: 6 layers plus 2
      forced colors gives 8 stencils. Click **everywhere ✎** on its chip to paint the region
      where it may be used; you can force several colors, each with its own region.
+   - **Paint brand**: lock every color to a can you can buy: Montana GOLD (193 colors) or
+     Rust-Oleum Painter's Touch 2X (hardware and hobby stores; optionally matte/flat/satin only).
+     Each stencil gets its own can, and a zone that lands on the same can as its stencil is
+     merged (one less mask). A **shopping list** (can name, code, rough count, where it's used)
+     shows under the layers and goes in paint-guide.txt. Colors come from the makers' own
+     websites; check real cans or a chart before buying.
    - Click a color swatch to set it to the paint you actually have.
    - **Base coat** (marked B): one color is painted over the whole canvas first with a roller
      or spray, so it needs no stencil: one less stencil to cut for the same picture. With
@@ -92,6 +98,7 @@ leaves your computer (no uploads, no account).
 
 Plain HTML/CSS/JavaScript with no build step and no dependencies:
 
+- `js/paints.js`: Montana GOLD and Rust-Oleum 2X can colors (codes, names, makers' RGB)
 - `js/quantize.js`: photo-matched colors (weighted k-means in Lab color space, must-have colors)
 - `js/filters.js`: edge-preserving smoothing (Kuwahara)
 - `js/stencil.js`: cleanup, loose-piece detection, automatic bridges

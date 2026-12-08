@@ -96,3 +96,6 @@ input[type=color] { padding: 0; width: 40px; height: 26px; }
 .basebtn { font-size: 11px; border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--muted); cursor: pointer; padding: 0 5px; }
 .basebtn.on { background: var(--accent, #2e6be6); border-color: transparent; color: #fff; }
 #layerList li.baserow .name { font-weight: 600; }
+.shoplist { margin-top: 10px; font-size: 13px; }
+.shop { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; margin: 4px 0; }
+.shop .sw { width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--line); flex: none; align-self: center; }

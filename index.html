@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stencil Maker</title>
-<link rel="stylesheet" href="style.css?v=20261210">
+<link rel="stylesheet" href="style.css?v=20261211">
 </head>
 <body>
 <header class="top">
@@ -77,6 +77,13 @@
           <option value="exact">Separate (no overlap)</option>
         </select></div>
       <p class="hint" id="modeHint"></p>
+      <div class="row"><label for="brand">Paint brand</label>
+        <select id="brand">
+          <option value="none">Any color (exact photo colors)</option>
+          <option value="montana">Montana GOLD (193 colors)</option>
+          <option value="rustoleum">Rust-Oleum 2X, any finish (hardware stores)</option>
+          <option value="rustoleum-nogloss">Rust-Oleum 2X, matte / flat / satin only</option>
+        </select></div>
       <div class="row"><label for="baseCoat">Base coat</label>
         <select id="baseCoat">
           <option value="auto">Paint the canvas one of the colors</option>
@@ -85,6 +92,7 @@
       <div class="row"><label for="canvasColor">Canvas color</label><input type="color" id="canvasColor" value="#ffffff"></div>
       <p class="hint">The <b>base coat</b> (marked B) is painted over the whole canvas first with a roller or spray, so that color needs no stencil: one less stencil to cut. The app picks the first color in the spray order (with Stacked layering) or the one that covers the most (Separate); click <b>base</b> on another color to use it instead. Spray the rest in the order below, lightest first. Click a swatch to set your actual paint color. Tick <b>skip</b> for a color that should stay bare canvas (like a white background).</p>
       <ol id="layerList"></ol>
+      <div id="shopList" class="shoplist"></div>
     </details>
 
     <details open>
@@ -161,12 +169,13 @@
     </div>
   </section>
 </main>
-<script src="js/quantize.js?v=20261210"></script>
-<script src="js/filters.js?v=20261210"></script>
-<script src="js/stencil.js?v=20261210"></script>
-<script src="js/zones.js?v=20261210"></script>
-<script src="js/trace.js?v=20261210"></script>
-<script src="js/zip.js?v=20261210"></script>
-<script src="js/app.js?v=20261210"></script>
+<script src="js/quantize.js?v=20261211"></script>
+<script src="js/filters.js?v=20261211"></script>
+<script src="js/stencil.js?v=20261211"></script>
+<script src="js/paints.js?v=20261211"></script>
+<script src="js/zones.js?v=20261211"></script>
+<script src="js/trace.js?v=20261211"></script>
+<script src="js/zip.js?v=20261211"></script>
+<script src="js/app.js?v=20261211"></script>
 </body>
 </html>

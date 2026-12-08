@@ -50,6 +50,7 @@
       zones: $('sprayZones').value === 'on', maxCans: $('maxCans').value,
       layerMode: $('layerMode').value,
       canvasColor: $('canvasColor').value,
+      brand: $('brand').value,
       baseCoat: $('baseCoat').value,
       minDetail: +$('minDetail').value, bridgeWidth: +$('bridgeWidth').value,
       bridgeMode: $('bridgeMode').value, extraBridges: $('extraBridges').checked, touchUp: +$('touchUp').value,
@@ -253,7 +254,7 @@
       }
       if (best) {
         used.add(best);
-        if (best.hex !== hex(best.origRgb)) { p.hex = best.hex; p.rgb = best.rgb; }
+        if (best.userHex) { p.hex = best.hex; p.rgb = best.rgb; p.userHex = true; }
         p.skip = best.skip; p.baseManual = best.baseManual; p.actions = best.actions; p.prevOrder = old.indexOf(best);
       } else allMatched = false;
     }
@@ -307,6 +308,100 @@
     return zb ? z.cans[zb.list[0]].rgb : b.rgb;
   }
 
+  // ---------- real paint brands ----------
+  // Locks every paint to the nearest color a brand actually sells (Paints in paints.js).
+  function brandColors(key) {
+    if (!key || key === 'none') return null;
+    const b = Paints[key.split('-')[0]], noGloss = key.endsWith('-nogloss');
+    if (!b.lab) b.lab = b.colors.map(e => Quant.rgbToLab(rgbOf(e[2])));
+    const list = b.colors.map((e, i) => ({ code: e[0], name: e[1], hex: e[2], finish: e[3], lab: b.lab[i] }))
+      .filter(e => !noGloss || !/gloss/.test(e.finish));
+    return { ...b, list };
+  }
+  const brandName = e => (e ? `${e.code} ${e.name}`.trim() : '');
+  // Brand colors nearest to rgb, closest first (lightness counts a bit more, like elsewhere).
+  function nearestBrand(br, rgb, n = 6) {
+    // A can that loses the color's strength (turns a muted teal gray) counts as a bit farther.
+    const L = Quant.rgbToLab(rgb), C = Math.hypot(L[1], L[2]);
+    return br.list.map(e => ({ e, d: Math.hypot((L[0] - e.lab[0]) * 1.2, L[1] - e.lab[1], L[2] - e.lab[2]) + 0.5 * Math.max(0, C - Math.hypot(e.lab[1], e.lab[2])) }))
+      .sort((a, b) => a.d - b.d).slice(0, n);
+  }
+  // Pick a brand color for each target in order; a later target avoids colors already taken
+  // when an unused one is nearly as close (within 10), so two stencils don't get the same can.
+  function assignBrand(br, targets) {
+    const used = new Set();
+    return targets.map(rgb => {
+      const near = nearestBrand(br, rgb);
+      const free = near.find(x => !used.has(x.e.code + x.e.name));
+      const pick = free && free.d <= near[0].d + 10 ? free : near[0];
+      used.add(pick.e.code + pick.e.name);
+      return pick.e;
+    });
+  }
+  // Without spray zones: each stencil's paint (unless you set your own).
+  function brandPalette(c) {
+    const br = brandColors(c.brand), list = S.palette.filter(p => !p.userHex);
+    if (!br) { for (const p of list) { p.rgb = p.origRgb.slice(); p.hex = hex(p.origRgb); p.brand = null; } return; }
+    const picks = assignBrand(br, list.map(p => p.origRgb));
+    list.forEach((p, i) => { p.brand = picks[i]; p.hex = picks[i].hex; p.rgb = rgbOf(p.hex); });
+  }
+  // With spray zones: snap every can, then merge cans that became the same paint (one can to
+  // buy), and drop a stencil's extra zone when it got the same paint as the stencil's main one
+  // (no mask needed for it).
+  function brandZones(z, c, pal) {
+    const br = brandColors(c.brand);
+    if (!br) return z;
+    const order = [];
+    for (const p of pal) { const zb = z.byId[p.id]; if (zb) zb.list.forEach((k, j) => order.push({ k, main: j === 0 })); }
+    const mains = order.filter(o => o.main), rest = order.filter(o => !o.main);
+    const pick = [], mp = assignBrand(br, mains.map(o => z.cans[o.k].rgb));
+    mains.forEach((o, i) => { pick[o.k] = mp[i]; });
+    for (const o of rest) if (!pick[o.k]) pick[o.k] = nearestBrand(br, z.cans[o.k].rgb, 1)[0].e;
+    // one can per brand color
+    const key = e => e.code + '|' + e.name, newIdx = new Map(), cans = [], remap = [];
+    z.cans.forEach((cn, k) => {
+      const e = pick[k] || nearestBrand(br, cn.rgb, 1)[0].e;
+      if (!newIdx.has(key(e))) { newIdx.set(key(e), cans.length); cans.push({ rgb: rgbOf(e.hex), orig: e.hex, hex: e.hex, letter: '', brand: e }); }
+      remap[k] = newIdx.get(key(e));
+    });
+    const byId = {};
+    for (const [id, zb] of Object.entries(z.byId)) {
+      const list = [];
+      for (const k of zb.list) if (!list.includes(remap[k])) list.push(remap[k]);
+      let can = null;
+      if (zb.can && list.length > 1) { can = new Uint8Array(zb.can.length); for (let i = 0; i < can.length; i++) can[i] = remap[zb.can[i]]; }
+      byId[id] = { can, list };
+    }
+    let n = 0;
+    for (const p of pal) for (const k of (byId[p.id] || { list: [] }).list) if (!cans[k].letter) cans[k].letter = String.fromCharCode(65 + n++);
+    return { cans, byId };
+  }
+  // What to buy: each paint, roughly how many cans, and where it's used.
+  function shoppingList(c) {
+    const br = brandColors(c.brand), m2 = px => px / (G.ppm * G.ppm) / 1e6, items = new Map();
+    const add = (cn, px, coats, use) => {
+      const b = cn.brand && !cn.custom ? cn.brand : null, k = b ? brandName(b) : cn.hex;
+      let it = items.get(k);
+      if (!it) { it = { name: b ? brandName(b) : `color ${cn.hex}`, hex: cn.hex, brand: b, area: 0, use: [] }; items.set(k, it); }
+      it.area += m2(px) * coats;
+      if (!it.use.includes(use)) it.use.push(use);
+    };
+    const N = G.W * G.H, count = (ly, k) => { const zb = Z && Z.byId[ly.p.id]; let n = 0; for (let i = 0; i < N; i++) if (ly.open[i] && (!zb || !zb.can || zb.can[i] === k)) n++; return n; };
+    if (baseLayer) {
+      const cs = layerCans(baseLayer);
+      add(cs[0], N, 2, 'base coat');
+      (baseLayer.masks || []).forEach(mk => add(mk.can, mk.m.reduce((a, b) => a + b, 0) * 1.5, 1, `base coat mask ${mk.can.letter}`));
+    }
+    for (const ly of layers) {
+      const cs = layerCans(ly), zb = Z && Z.byId[ly.p.id];
+      add(cs[0], ly.open.reduce((a, b) => a + b, 0) * 1.5, 1, `stencil ${ly.index + 1}`);
+      if (zb) zb.list.slice(1).forEach(k => add(Z.cans[k], count(ly, k) * 2, 1, `stencil ${ly.index + 1} mask ${Z.cans[k].letter}`));
+    }
+    for (const tu of touchups) add(tu.can, 0, 1, `touch-up ${tu.index + 1}`);
+    const per = br ? br.m2PerCan : 1.5;
+    return { br, items: [...items.values()].map(it => ({ ...it, cans: Math.max(1, Math.ceil(it.area / per)) })) };
+  }
+
   // ---------- spray zones ----------
   function zoneOptions(c) {
     const mm = G.ppm;
@@ -315,7 +410,7 @@
   }
   // Works out each stencil's zones and the paint cans for them. pal: palette entries in paint order.
   function sprayZones(c, sol, pal) {
-    const lys = pal.filter(p => !p.skip).map(p => ({ id: p.id, fixed: p.pinned, fixedLab: p.pinned ? Quant.rgbToLab(p.rgb) : null }));
+    const lys = pal.filter(p => !p.skip).map(p => ({ id: p.id, fixed: p.pinned, fixedLab: p.pinned ? Quant.rgbToLab(p.origRgb) : null }));
     const zs = Zones.split(sol, G.W, G.H, bins, lys, zoneOptions(c));
     const limit = c.maxCans === 'auto' ? 0 : Math.max(+c.maxCans, lys.length);
     const cn = Zones.cans(zs, lys, limit, 6);
@@ -337,10 +432,10 @@
     return { cans, byId };
   }
   function applyCanOverrides(z) {
-    for (const cn of z.cans) { cn.hex = S.canOverride[cn.orig] || cn.orig; cn.rgb = rgbOf(cn.hex); }
+    for (const cn of z.cans) { cn.hex = S.canOverride[cn.orig] || cn.orig; cn.rgb = rgbOf(cn.hex); cn.custom = !!S.canOverride[cn.orig]; }
   }
   // The cans a stencil is sprayed with, biggest zone first (sprayed through the whole stencil).
-  const layerCans = ly => (Z && Z.byId[ly.p.id] ? Z.byId[ly.p.id].list.map(k => Z.cans[k]) : [{ rgb: ly.p.rgb, hex: ly.p.hex, letter: '' }]);
+  const layerCans = ly => (Z && Z.byId[ly.p.id] ? Z.byId[ly.p.id].list.map(k => Z.cans[k]) : [{ rgb: ly.p.rgb, hex: ly.p.hex, letter: '', brand: ly.p.brand, custom: !!ly.p.userHex }]);
   // Paint showing at pixel i through stencil ly.
   function paintAt(ly, i) {
     const zb = Z && Z.byId[ly.p.id];
@@ -592,8 +687,9 @@
         keys.clean = kClean;
       }
       pickBase(S.palette, solid, c);
-      const kZones = JSON.stringify([kClean, c.zones, c.maxCans, S.palette.map(p => [p.id, p.skip, p.base, p.pinned && p.hex])]);
-      if (kZones !== keys.zones) { Z = c.zones ? sprayZones(c, solid, S.palette) : null; keys.zones = kZones; }
+      brandPalette(c);
+      const kZones = JSON.stringify([kClean, c.zones, c.maxCans, c.brand, S.palette.map(p => [p.id, p.skip, p.base, p.pinned && p.origRgb])]);
+      if (kZones !== keys.zones) { Z = c.zones ? brandZones(sprayZones(c, solid, S.palette), c, S.palette) : null; keys.zones = kZones; }
       if (Z) applyCanOverrides(Z);
       layers = buildLayers(c);
       baseLayer = buildBaseLayer(c);
@@ -1133,7 +1229,21 @@
     if (!S.pins.length) box.innerHTML = '<span class="hint inline">None yet.</span>';
   }
 
+  // A stencil's main paint as text: the brand can's code and name when there is one.
+  function mainName(p) {
+    const zb = Z && Z.byId[p.id], cn = zb ? Z.cans[zb.list[0]] : { hex: p.hex, brand: p.brand, custom: p.userHex };
+    return cn.brand && !cn.custom ? brandName(cn.brand) : cn.hex;
+  }
+  function renderShop() {
+    const box = $('shopList');
+    if (!layers.length) { box.innerHTML = ''; return; }
+    const sl = shoppingList(ctl());
+    box.innerHTML = `<b>Shopping list${sl.br ? `: ${sl.br.label}` : ''}</b>` +
+      sl.items.map(it => `<div class="shop"><span class="sw" style="background:${it.hex}"></span><span>${it.cans} × ${it.name}</span><span class="hint inline">${it.use.join(', ')}</span></div>`).join('') +
+      `<p class="hint">${sl.br ? `${sl.br.can}s; counts are rough estimates. Screen colors are the maker's own values: check real cans or a color chart before buying.` : 'Pick a paint brand to lock the colors to real cans and get their names.'}</p>`;
+  }
   function renderLayerList() {
+    renderShop();
     renderPins();
     const ol = $('layerList');
     ol.innerHTML = '';
@@ -1150,10 +1260,10 @@
       else if (ly && ly.bridgeCount) badge = `<span class="badge ok" title="Bridges added automatically">${ly.bridgeCount} bridges</span>`;
       else if (ly && ly.pieces && ctl().bridgeMode === 'keep') badge = `<span class="badge info" title="Separate pieces the transfer tape holds in place">${ly.pieces} pieces</span>`;
       const zb = Z && Z.byId[p.id];
-      const chips = zb ? zb.list.map(k => `<label class="can" title="Paint ${Z.cans[k].letter}: click to set the paint you have"><input type="color" data-can="${k}" value="${Z.cans[k].hex}">${Z.cans[k].letter}</label>`).join('') : '';
+      const chips = zb ? zb.list.map(k => `<label class="can" title="Paint ${Z.cans[k].letter}${Z.cans[k].brand && !Z.cans[k].custom ? ': ' + brandName(Z.cans[k].brand) : ''}. Click to set the paint you have"><input type="color" data-can="${k}" value="${Z.cans[k].hex}">${Z.cans[k].letter}</label>`).join('') : '';
       li.innerHTML = `<span class="num">${num}</span>
         ${zb ? `<span class="cans">${chips}</span>` : `<input type="color" value="${p.hex}" title="Your paint color">`}
-        <span class="name">${p.skip ? 'bare canvas' : p.base ? `${p.hex} base coat` : p.hex}${p.pinned ? ' <span title="Must-have color">📌</span>' : ''}</span>${badge}
+        <span class="name">${p.skip ? 'bare canvas' : (nm => p.base ? `${nm} base coat` : nm)(mainName(p))}${p.pinned ? ' <span title="Must-have color">📌</span>' : ''}</span>${badge}
         <button class="basebtn${p.base ? ' on' : ''}" title="${p.base ? (p.baseManual ? 'Your base coat. Click to let the app choose again.' : 'Chosen as the base coat: the whole canvas is painted this color first, so it needs no stencil.') : 'Make this the base coat: paint the whole canvas this color first, no stencil needed'}">base</button>
         <label class="skip" title="Don't paint this color, leave the canvas bare"><input type="checkbox" ${p.skip ? 'checked' : ''}>skip</label>
         <button class="mv" title="Paint earlier">▲</button><button class="mv" title="Paint later">▼</button>`;
@@ -1163,7 +1273,7 @@
         color.addEventListener('click', e => e.stopPropagation());
         color.addEventListener('input', () => {
           if (color.dataset.can) { const cn = Z.cans[+color.dataset.can]; S.canOverride[cn.orig] = color.value; applyCanOverrides(Z); }
-          else { p.hex = color.value; p.rgb = rgbOf(p.hex); }
+          else { p.hex = color.value; p.rgb = rgbOf(p.hex); p.userHex = true; p.brand = null; }
           renderTabs(); if (S.view.type === 'preview') drawPreview(); else if (S.view.type !== 'photo') render();
         });
         color.addEventListener('change', () => { renderLayerList(); autosave(); });
@@ -1443,6 +1553,12 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   }
 
+  function shopText(c) {
+    const sl = shoppingList(c);
+    return [`SHOPPING LIST${sl.br ? ` (${sl.br.label}, ${sl.br.can}s)` : ''} - can counts are rough estimates:`,
+      ...sl.items.map(it => `  [ ] ${it.cans} x ${it.name}${it.brand ? ` (${it.hex})` : ''}   for ${it.use.join(', ')}`),
+      sl.br ? '  Screen colors are the maker\'s own values; check real cans or a color chart before buying.' : '  Pick a paint brand in the app to get real can names.'];
+  }
   function guideText(c) {
     const sw = G.wMM + 2 * G.marginMM, sh = G.hMM + 2 * G.marginMM;
     const lines = [
@@ -1453,7 +1569,8 @@
       `Style: ${c.layerMode === 'stacked' ? 'stacked (each layer overlaps the next)' : 'separate (no overlap)'}`,
       baseLayer ? `Base coat: paint the whole canvas ${bareRGB(c).length ? hex(bareRGB(c)) : ''} first (no stencil).` : `Canvas color (not painted): ${c.canvasColor}`,
       ...S.palette.filter(p => p.skip).map(p => `Left as bare canvas: ${p.hex}`),
-      ...(Z ? ['', 'PAINTS (one can each):', ...Z.cans.filter(cn => cn.letter).sort((a, b) => (a.letter < b.letter ? -1 : 1)).map(cn => `  ${cn.letter}: ${cn.hex}`)] : []),
+      ...(Z ? ['', 'PAINTS (one can each):', ...Z.cans.filter(cn => cn.letter).sort((a, b) => (a.letter < b.letter ? -1 : 1)).map(cn => `  ${cn.letter}: ${cn.brand && !cn.custom ? brandName(cn.brand) + ' ' : ''}${cn.hex}`)] : []),
+      '', ...shopText(c),
       '', 'SPRAY ORDER (let each coat dry before the next):',
       ...sprays().map((sp, k) => {
         const nm = sp.can.letter ? `paint ${sp.can.letter} (${sp.can.hex})` : sp.can.hex;
@@ -1578,7 +1695,7 @@
     return {
       app: 'StencilMaker', version: 1, name: S.name, settings, crop: S.crop, canOverride: S.canOverride,
       pins: S.pins.map(p => ({ u: p.u, v: p.v, area: p.areaUsed && p.area ? p.area.toDataURL('image/png') : null })),
-      palette: S.palette.map(p => ({ origRgb: p.origRgb, rgb: p.rgb, hex: p.hex, L: p.L, skip: p.skip, baseManual: !!p.baseManual, actions: p.actions })),
+      palette: S.palette.map(p => ({ origRgb: p.origRgb, rgb: p.rgb, hex: p.hex, L: p.L, skip: p.skip, baseManual: !!p.baseManual, userHex: !!p.userHex, actions: p.actions })),
     };
   }
   async function makeProject() {
