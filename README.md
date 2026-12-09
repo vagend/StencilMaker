@@ -36,6 +36,12 @@ leaves your computer (no uploads, no account).
      merged (one less mask). A **shopping list** (can name, code, rough count, where it's used)
      shows under the layers and goes in paint-guide.txt. Colors come from the makers' own
      websites; check real cans or a chart before buying.
+   - **My paints** (paints.html, open it on your phone): scan the barcode on each can you own
+     (Montana GOLD and Rust-Oleum 2X are recognized; any other can you name and color yourself),
+     or search by name or code. **Send list to my computer** makes a link; open it on the
+     computer and the cans are added there. Then set **Paint brand** to **My paints on hand**
+     and every color comes from your own cans. Stencils that end up with the same single can are
+     merged into one. The list lives in each browser (no account, no server).
    - Click a color swatch to set it to the paint you actually have.
    - **Base coat** (marked B): one color is painted over the whole canvas first with a roller
      or spray, so it needs no stencil: one less stencil to cut for the same picture. With
@@ -98,6 +104,8 @@ leaves your computer (no uploads, no account).
 
 Plain HTML/CSS/JavaScript with no build step and no dependencies:
 
+- `paints.html`, `js/mypaints.js`: My paints page (barcode scanning, on-hand list, link to move it between devices)
+- `js/vendor/zxing.min.js`: ZXing barcode reader 0.21.3 (Apache-2.0, see js/vendor/ZXING-LICENSE.txt), used where the browser has no built-in barcode reader
 - `js/paints.js`: Montana GOLD and Rust-Oleum 2X can colors (codes, names, makers' RGB)
 - `js/quantize.js`: photo-matched colors (weighted k-means in Lab color space, must-have colors)
 - `js/filters.js`: edge-preserving smoothing (Kuwahara)

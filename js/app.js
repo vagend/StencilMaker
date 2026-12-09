@@ -312,6 +312,12 @@
   // Locks every paint to the nearest color a brand actually sells (Paints in paints.js).
   function brandColors(key) {
     if (!key || key === 'none') return null;
+    if (key === 'mine') {
+      const mine = MyPaints.load();
+      if (!mine.length) return null;
+      return { label: 'My paints', can: 'can', m2PerCan: 1.5, mine: true,
+        list: mine.map(e => ({ code: e.code, name: e.name, hex: e.hex, finish: e.finish, lab: Quant.rgbToLab(rgbOf(e.hex)), have: e.n || 1 })) };
+    }
     const b = Paints[key.split('-')[0]], noGloss = key.endsWith('-nogloss');
     if (!b.lab) b.lab = b.colors.map(e => Quant.rgbToLab(rgbOf(e[2])));
     const list = b.colors.map((e, i) => ({ code: e[0], name: e[1], hex: e[2], finish: e[3], lab: b.lab[i] }))
@@ -328,10 +334,12 @@
   }
   // Pick a brand color for each target in order; a later target avoids colors already taken
   // when an unused one is nearly as close (within 10), so two stencils don't get the same can.
+  let farPaints = 0; // paints with no close can (only counted for My paints)
   function assignBrand(br, targets) {
     const used = new Set();
     return targets.map(rgb => {
       const near = nearestBrand(br, rgb);
+      if (near[0].d > 20) farPaints++;
       const free = near.find(x => !used.has(x.e.code + x.e.name));
       const pick = free && free.d <= near[0].d + 10 ? free : near[0];
       used.add(pick.e.code + pick.e.name);
@@ -475,7 +483,7 @@
     touchLeft = 0;
     if (!c.touchUp || (c.bridgeMode !== 'auto' && c.bridgeMode !== 'assist') || !layers.length) return [];
     const { W, H } = G, N = W * H, minPx = c.minDetail * G.ppm;
-    const byId = []; layers.forEach(ly => { byId[ly.p.id] = ly; });
+    const byId = []; layers.forEach(ly => { for (const id of ly.ids) byId[id] = ly; });
     const groups = new Map(), want = new Int16Array(N).fill(-1); // want: group index each pixel should have
     const gap = new Uint8Array(N);
     for (let i = 0; i < N; i++) {
@@ -538,11 +546,21 @@
 
   function buildLayers(c) {
     const { W, H } = G, N = W * H, K = S.palette.length;
-    const order = S.palette.filter(p => !p.skip && !p.base);
-    const rank = new Int16Array(K).fill(-1);
-    order.forEach((p, i) => { rank[p.id] = i; });
+    // Neighbouring stencils that came out with the very same single can (it happens with a
+    // short list of paints) are one stencil: cutting and spraying both would be wasted work.
+    const order = [], rank = new Int16Array(K).fill(-1), oneCan = p => {
+      const zb = Z && Z.byId[p.id];
+      return zb ? (zb.list.length === 1 ? Z.cans[zb.list[0]].hex : null) : p.hex;
+    };
+    for (const p of S.palette) {
+      p.sameAs = null;
+      if (p.skip || p.base) continue;
+      const prev = order[order.length - 1], h = oneCan(p);
+      if (prev && h && oneCan(prev.p) === h) { prev.ids.push(p.id); p.sameAs = prev.p.id; rank[p.id] = order.length - 1; continue; }
+      order.push({ p, ids: [p.id] }); rank[p.id] = order.length - 1;
+    }
     const minPx = c.minDetail * G.ppm, bridgePx = Math.max(1.5, c.bridgeWidth * G.ppm);
-    return order.map((p, k) => {
+    return order.map(({ p, ids }, k) => {
       let m = new Uint8Array(N);
       for (let i = 0; i < N; i++) {
         const rk = rank[solid[i]];
@@ -559,7 +577,7 @@
         cover = new Uint8Array(N);
         for (let i = 0; i < N; i++) cover[i] = rank[solid[i]] > k ? 1 : 0;
       }
-      const ly = { p, index: k, want, open: new Uint8Array(N), islands: new Uint8Array(N), bridges: new Uint8Array(N), sheets: [], loose: 0, bridgeCount: 0 };
+      const ly = { p, ids, index: k, want, open: new Uint8Array(N), islands: new Uint8Array(N), bridges: new Uint8Array(N), sheets: [], loose: 0, bridgeCount: 0 };
       for (const t of G.tiles) {
         const sh = buildSheet(m, t, p, c, bridgePx, minPx, cover);
         ly.sheets.push(sh);
@@ -687,9 +705,12 @@
         keys.clean = kClean;
       }
       pickBase(S.palette, solid, c);
+      farPaints = 0;
       brandPalette(c);
-      const kZones = JSON.stringify([kClean, c.zones, c.maxCans, c.brand, S.palette.map(p => [p.id, p.skip, p.base, p.pinned && p.origRgb])]);
-      if (kZones !== keys.zones) { Z = c.zones ? brandZones(sprayZones(c, solid, S.palette), c, S.palette) : null; keys.zones = kZones; }
+      if (c.zones) farPaints = 0; // with zones the cans are what's sprayed, counted below
+      const kZones = JSON.stringify([kClean, c.zones, c.maxCans, c.brand, c.brand === 'mine' ? MyPaints.encode() : 0, S.palette.map(p => [p.id, p.skip, p.base, p.pinned && p.origRgb])]);
+      if (kZones !== keys.zones) { Z = c.zones ? brandZones(sprayZones(c, solid, S.palette), c, S.palette) : null; keys.zones = kZones; keys.far = farPaints; }
+      else if (c.zones) farPaints += keys.far || 0;
       if (Z) applyCanOverrides(Z);
       layers = buildLayers(c);
       baseLayer = buildBaseLayer(c);
@@ -708,6 +729,8 @@
       const tot = forcedCounts ? forcedCounts.reduce((a, b) => a + b, 0) : 0;
       const wide = S.pins.map((p, i) => p.slot >= 0 && !p.areaUsed && forcedCounts && forcedCounts[quant.K0 + p.slot] > 0.04 * tot ? i + 1 : 0).filter(Boolean);
       let warn = '';
+      if (c.brand === 'mine' && !MyPaints.load().length) warn += ' · My paints is empty: click “My paints…” to scan or add your cans';
+      else if (c.brand === 'mine' && farPaints) warn += ` · ${farPaints} paint${farPaints === 1 ? ' has' : 's have'} no close match in your cans`;
       const leftMM = touchLeft / (G.ppm * G.ppm * Math.max(0.5, c.bridgeWidth));
       if (leftMM > 50) warn += ` · about ${Math.round(leftMM / 25.4)} in of bridge lines stay unpainted: another touch-up fills more`;
       if (wide.length) warn += ` · must-have ${wide.join(', ')} spreads over much of the picture: click “everywhere ✎” to paint where it belongs`;
@@ -1234,12 +1257,18 @@
     const zb = Z && Z.byId[p.id], cn = zb ? Z.cans[zb.list[0]] : { hex: p.hex, brand: p.brand, custom: p.userHex };
     return cn.brand && !cn.custom ? brandName(cn.brand) : cn.hex;
   }
+  function renderMyPaints() {
+    const n = MyPaints.load().length, opt = document.querySelector('#brand option[value=mine]');
+    opt.textContent = `My paints on hand (${n})`;
+    $('myPaintsCount').textContent = n ? `${n} color${n === 1 ? '' : 's'} on hand` : 'scan or add the cans you have';
+  }
   function renderShop() {
+    renderMyPaints();
     const box = $('shopList');
     if (!layers.length) { box.innerHTML = ''; return; }
     const sl = shoppingList(ctl());
     box.innerHTML = `<b>Shopping list${sl.br ? `: ${sl.br.label}` : ''}</b>` +
-      sl.items.map(it => `<div class="shop"><span class="sw" style="background:${it.hex}"></span><span>${it.cans} × ${it.name}</span><span class="hint inline">${it.use.join(', ')}</span></div>`).join('') +
+      sl.items.map(it => `<div class="shop"><span class="sw" style="background:${it.hex}"></span><span>${sl.br && sl.br.mine ? `${it.name} <span class="hint inline">(${it.brand && it.brand.have || 0} on hand${it.cans > (it.brand && it.brand.have || 0) ? `, need about ${it.cans}` : ''})</span>` : `${it.cans} × ${it.name}`}</span><span class="hint inline">${it.use.join(', ')}</span></div>`).join('') +
       `<p class="hint">${sl.br ? `${sl.br.can}s; counts are rough estimates. Screen colors are the maker's own values: check real cans or a color chart before buying.` : 'Pick a paint brand to lock the colors to real cans and get their names.'}</p>`;
   }
   function renderLayerList() {
@@ -1254,7 +1283,7 @@
       if (p.skip) li.classList.add('skipped');
       if (p.base) li.classList.add('baserow');
       if (S.view.type === 'layer' && S.view.id === p.id) li.classList.add('active');
-      const num = p.skip ? '–' : p.base ? 'B' : String(++n);
+      const num = p.skip ? '–' : p.base ? 'B' : p.sameAs !== null && p.sameAs !== undefined ? '=' : String(++n);
       let badge = '';
       if (ly && ly.loose) badge = `<span class="badge" title="Loose pieces that would fall out">${ly.loose} loose</span>`;
       else if (ly && ly.bridgeCount) badge = `<span class="badge ok" title="Bridges added automatically">${ly.bridgeCount} bridges</span>`;
@@ -1263,7 +1292,7 @@
       const chips = zb ? zb.list.map(k => `<label class="can" title="Paint ${Z.cans[k].letter}${Z.cans[k].brand && !Z.cans[k].custom ? ': ' + brandName(Z.cans[k].brand) : ''}. Click to set the paint you have"><input type="color" data-can="${k}" value="${Z.cans[k].hex}">${Z.cans[k].letter}</label>`).join('') : '';
       li.innerHTML = `<span class="num">${num}</span>
         ${zb ? `<span class="cans">${chips}</span>` : `<input type="color" value="${p.hex}" title="Your paint color">`}
-        <span class="name">${p.skip ? 'bare canvas' : (nm => p.base ? `${nm} base coat` : nm)(mainName(p))}${p.pinned ? ' <span title="Must-have color">📌</span>' : ''}</span>${badge}
+        <span class="name">${p.skip ? 'bare canvas' : (nm => p.base ? `${nm} base coat` : p.sameAs !== null && p.sameAs !== undefined ? `${nm} (same can as above: one stencil)` : nm)(mainName(p))}${p.pinned ? ' <span title="Must-have color">📌</span>' : ''}</span>${badge}
         <button class="basebtn${p.base ? ' on' : ''}" title="${p.base ? (p.baseManual ? 'Your base coat. Click to let the app choose again.' : 'Chosen as the base coat: the whole canvas is painted this color first, so it needs no stencil.') : 'Make this the base coat: paint the whole canvas this color first, no stencil needed'}">base</button>
         <label class="skip" title="Don't paint this color, leave the canvas bare"><input type="checkbox" ${p.skip ? 'checked' : ''}>skip</label>
         <button class="mv" title="Paint earlier">▲</button><button class="mv" title="Paint later">▼</button>`;
@@ -1896,6 +1925,22 @@
   });
   window.addEventListener('resize', () => { if (!S.img) return; if (S.view.type === 'steps') drawSteps(); else if (S.view.type === 'compare') drawCompare(); fitCanvas(); });
   window.StencilApp = { get dbg() { return { solid, prep, bins, quant, imp, outside, keys, touchups }; }, S, makeProject, openProject, get layers() { return layers; }, get G() { return G; }, loadFile, exportZip, sheetSVG, guideText, ctl };
+  // A "My paints" link from the phone (index.html#paints=…) adds those cans to this browser.
+  function importPaintsLink() {
+    const m = location.hash.match(/#paints=(.*)$/);
+    if (!m) return;
+    const n = MyPaints.merge(decodeURIComponent(m[1]));
+    history.replaceState(null, '', location.pathname);
+    $('brand').value = 'mine';
+    renderMyPaints();
+    setStatus(`Added ${n} new paint${n === 1 ? '' : 's'} to My paints (${MyPaints.load().length} on hand). Paint brand is set to My paints.`);
+  }
+  // The My paints page (another tab) changed the list.
+  const paintsChanged = () => { renderMyPaints(); if (S.img && ctl().brand === 'mine') schedule(0); };
+  window.addEventListener('storage', e => { if (!e.key || e.key === 'stencilmaker.mypaints') paintsChanged(); });
+  window.addEventListener('hashchange', () => { importPaintsLink(); paintsChanged(); });
   updateSideInfo();
+  renderMyPaints();
+  importPaintsLink();
   offerResume();
 })();

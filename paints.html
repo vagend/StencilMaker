@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Paints – Stencil Maker</title>
+<link rel="stylesheet" href="style.css?v=20261212">
+<style>
+  body { display: block; height: auto; min-height: 100%; }
+  .wrap { max-width: 640px; margin: 0 auto; padding: 12px 16px 40px; }
+  h2 { font-size: 15px; margin: 18px 0 8px; }
+  .scanbox { position: relative; background: #000; border-radius: 10px; overflow: hidden; aspect-ratio: 4 / 3; display: none; }
+  .scanbox.on { display: block; }
+  .scanbox video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .scanbox .aim { position: absolute; left: 10%; right: 10%; top: 38%; height: 24%; border: 3px solid rgba(255,210,63,.9); border-radius: 8px; box-shadow: 0 0 0 999px rgba(0,0,0,.25); }
+  .bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+  .card { display: flex; gap: 10px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
+  .card .sw { width: 34px; height: 34px; border-radius: 6px; border: 1px solid var(--line); flex: none; }
+  .card .txt { flex: 1; min-width: 0; }
+  .card .txt b { display: block; overflow: hidden; text-overflow: ellipsis; }
+  .card .txt span { color: var(--muted); font-size: 12px; }
+  .qty { display: flex; align-items: center; gap: 4px; }
+  .qty output { min-width: 22px; text-align: center; }
+  input[type=search], input[type=text] { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; }
+  #found { min-height: 0; }
+  #found .card { border-color: var(--accent); }
+  .toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 9px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90%; }
+  .toast.on { opacity: 1; }
+  .own { display: none; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .own.on { display: flex; }
+  .own input[type=color] { width: 48px; height: 38px; border: 1px solid var(--line); border-radius: 6px; padding: 2px; background: var(--panel); }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>My paints</h1>
+  <a class="btn small" href="index.html">← Stencil Maker</a>
+  <span class="status" id="count"></span>
+</header>
+<div class="wrap">
+  <p class="hint">Scan the barcode on each spray can you have (Montana GOLD and Rust-Oleum Painter's Touch 2X are known). In Stencil Maker, set <b>Paint brand</b> to <b>My paints</b> to use only these colors.</p>
+
+  <div class="bar">
+    <button class="btn primary" id="scanBtn">📷 Scan a can</button>
+    <button class="btn" id="stopBtn" hidden>Stop camera</button>
+  </div>
+  <div class="scanbox" id="scanbox"><video id="video" playsinline muted></video><div class="aim"></div></div>
+  <p class="hint" id="scanHint"></p>
+  <div id="found"></div>
+  <div class="own" id="ownBox">
+    <input type="text" id="ownName" placeholder="Name on the can" style="flex:1;min-width:160px">
+    <input type="color" id="ownColor" value="#888888" title="The paint's color">
+    <button class="btn primary" id="ownAdd">Add as my own color</button>
+  </div>
+
+  <h2>Or find it by name or code</h2>
+  <input type="search" id="q" placeholder="e.g. G6280, Petrol, satin black, 334072" autocomplete="off">
+  <div id="results"></div>
+
+  <h2>On hand <span class="hint inline" id="count2"></span></h2>
+  <div id="list"></div>
+
+  <h2>Use them on your computer</h2>
+  <p class="hint">This list is saved in this browser only. To get it into Stencil Maker on your computer, send yourself the link (text, email…) and open it there: the cans are added to that browser's list.</p>
+  <div class="bar">
+    <button class="btn primary" id="shareBtn">Send list to my computer</button>
+    <button class="btn" id="copyBtn">Copy link</button>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script src="js/paints.js?v=20261212"></script>
+<script src="js/mypaints.js?v=20261212"></script>
+<script>
+'use strict';
+(() => {
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const base = location.href.replace(/[^/]*([?#].*)?$/, '') + 'index.html';
+  let toastT = 0;
+  function toast(t) { const el = $('toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 2200); }
+
+  // A link opened here with #paints=… (e.g. from another phone) is added too.
+  const m = location.hash.match(/#paints=(.*)$/);
+  if (m) { const n = MyPaints.merge(decodeURIComponent(m[1])); history.replaceState(null, '', location.pathname); toast(`Added ${n} new paint${n === 1 ? '' : 's'} from the link`); }
+
+  function card(e, right) {
+    const sub = `${esc(MyPaints.brandLabel(e))}${e.finish ? ' · ' + esc(e.finish) : ''}${e.barcode ? ' · ' + esc(e.barcode) : ''}`;
+    return `<div class="card"><span class="sw" style="background:${esc(e.hex)}"></span><div class="txt"><b>${esc((e.code ? e.code + ' ' : '') + e.name)}</b><span>${sub}</span></div>${right}</div>`;
+  }
+  function renderList() {
+    const list = MyPaints.load(), cans = list.reduce((a, e) => a + (e.n || 1), 0);
+    $('count').textContent = $('count2').textContent = list.length ? `${list.length} color${list.length === 1 ? '' : 's'}, ${cans} can${cans === 1 ? '' : 's'}` : '';
+    $('list').innerHTML = list.length ? list.map((e, i) => card(e, `<span class="qty"><button class="btn small" data-i="${i}" data-d="-1">−</button><output>${e.n || 1}</output><button class="btn small" data-i="${i}" data-d="1">+</button></span>`)).join('')
+      : '<p class="hint">No paints yet. Scan a can or search above.</p>';
+    $('shareBtn').disabled = $('copyBtn').disabled = !list.length;
+  }
+  $('list').addEventListener('click', ev => {
+    const b = ev.target.closest('button[data-i]');
+    if (!b) return;
+    const list = MyPaints.load(), i = +b.dataset.i, n = (list[i].n || 1) + +b.dataset.d;
+    if (n <= 0 && !confirm(`Remove ${list[i].code || ''} ${list[i].name} from your paints?`)) return;
+    MyPaints.setCount(i, n); renderList();
+  });
+
+  // ---- search ----
+  let results = [];
+  $('q').addEventListener('input', () => {
+    results = MyPaints.search($('q').value);
+    $('results').innerHTML = results.map((e, i) => card(e, `<button class="btn small" data-r="${i}">Add</button>`)).join('')
+      || ($('q').value.trim() ? '<p class="hint">Nothing found.</p>' : '');
+  });
+  $('results').addEventListener('click', ev => {
+    const b = ev.target.closest('button[data-r]');
+    if (!b) return;
+    const e = { ...results[+b.dataset.r] };
+    if (pendingCode && !e.barcode) e.barcode = pendingCode; // an unknown barcode you just scanned
+    MyPaints.add(e); renderList(); toast(`Added ${e.code} ${e.name}`);
+    if (pendingCode) clearPending();
+  });
+
+  // ---- unknown can: your own color ----
+  let pendingCode = '';
+  function clearPending() { pendingCode = ''; $('ownBox').classList.remove('on'); $('found').innerHTML = ''; }
+  $('ownAdd').addEventListener('click', () => {
+    const name = $('ownName').value.trim();
+    if (!name) { $('ownName').focus(); return; }
+    MyPaints.add({ b: 'own', code: '', name, hex: $('ownColor').value, finish: '', barcode: pendingCode });
+    renderList(); toast(`Added ${name}`); $('ownName').value = ''; clearPending();
+  });
+
+  // ---- scanning ----
+  let stream = null, timer = 0, detector = null, zx = null, last = '', lastT = 0;
+  function onCode(code) {
+    const now = Date.now();
+    if (code === last && now - lastT < 3000) return; // same can still in view
+    last = code; lastT = now;
+    if (navigator.vibrate) navigator.vibrate(60);
+    const e = MyPaints.byBarcode(code);
+    if (e) {
+      MyPaints.add(e); renderList(); clearPending();
+      $('found').innerHTML = card(e, '<span>✓ added</span>');
+      toast(`Added ${(e.code ? e.code + ' ' : '') + e.name}`);
+    } else {
+      pendingCode = code;
+      $('found').innerHTML = `<p class="hint">Barcode <b>${esc(code)}</b> isn't in the list. Search for the color below and tap <b>Add</b>, or name it and pick its color:</p>`;
+      $('ownBox').classList.add('on');
+    }
+  }
+  async function start() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { $('scanHint').textContent = 'This browser can\'t use the camera here. Search by name or code instead.'; return; }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    } catch (err) { $('scanHint').textContent = 'No camera access (' + err.name + '). Allow the camera for this site, or search by name or code.'; return; }
+    const v = $('video');
+    v.srcObject = stream; await v.play();
+    $('scanbox').classList.add('on'); $('scanBtn').hidden = true; $('stopBtn').hidden = false;
+    $('scanHint').textContent = 'Hold the barcode inside the yellow box. Each can is added once; scan the same can again after a few seconds to add another one.';
+    if ('BarcodeDetector' in window) {
+      try {
+        const ok = await BarcodeDetector.getSupportedFormats();
+        if (ok.includes('ean_13') || ok.includes('upc_a')) detector = new BarcodeDetector({ formats: ['ean_13', 'upc_a', 'ean_8', 'upc_e'].filter(f => ok.includes(f)) });
+      } catch (e) { detector = null; }
+    }
+    if (!detector && !window.ZXing) await loadZX();
+    if (!detector && window.ZXing) {
+      const hints = new Map();
+      hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.UPC_A, ZXing.BarcodeFormat.EAN_8, ZXing.BarcodeFormat.UPC_E]);
+      hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+      zx = new ZXing.MultiFormatReader(); zx.setHints(hints);
+    }
+    tick();
+  }
+  // ZXing is only loaded where the browser can't read barcodes itself (iPhone, Firefox, Windows).
+  const loadZX = () => new Promise(res => { const sc = document.createElement('script'); sc.src = 'js/vendor/zxing.min.js?v=0.21.3'; sc.onload = res; sc.onerror = res; document.head.appendChild(sc); });
+  const cv = document.createElement('canvas');
+  async function tick() {
+    if (!stream) return;
+    const v = $('video');
+    try {
+      if (detector) {
+        const r = await detector.detect(v);
+        if (r.length) onCode(r[0].rawValue);
+      } else if (zx && v.videoWidth) {
+        cv.width = v.videoWidth; cv.height = v.videoHeight;
+        cv.getContext('2d', { willReadFrequently: true }).drawImage(v, 0, 0);
+        try {
+          const bmp = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(cv)));
+          const r = zx.decode(bmp); if (r) onCode(r.getText());
+        } catch (e) { /* nothing found in this frame */ }
+      }
+    } catch (e) { /* keep trying */ }
+    timer = setTimeout(tick, detector ? 150 : 250);
+  }
+  function stop() {
+    clearTimeout(timer);
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = null; $('scanbox').classList.remove('on'); $('scanBtn').hidden = false; $('stopBtn').hidden = true; $('scanHint').textContent = '';
+  }
+  $('scanBtn').addEventListener('click', async () => {
+    start();
+  });
+  $('stopBtn').addEventListener('click', stop);
+  addEventListener('pagehide', stop);
+
+  // ---- send to computer ----
+  $('shareBtn').addEventListener('click', async () => {
+    const url = MyPaints.link(base);
+    if (navigator.share) { try { await navigator.share({ title: 'My spray paints', text: 'Open on my computer to add my paints to Stencil Maker:', url }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+    copy(url);
+  });
+  $('copyBtn').addEventListener('click', () => copy(MyPaints.link(base)));
+  async function copy(t) {
+    try { await navigator.clipboard.writeText(t); toast('Link copied: paste it into a message to yourself'); }
+    catch (e) { prompt('Copy this link:', t); }
+  }
+  addEventListener('storage', renderList);
+  renderList();
+})();
+</script>
+</body>
+</html>
