@@ -780,7 +780,7 @@
       layers = buildLayers(c);
       baseLayer = buildBaseLayer(c);
       touchups = buildTouchups(c);
-      $('exportZip').disabled = layers.length === 0; $('saveProject').disabled = false;
+      $('exportZip').disabled = $('printSheet').disabled = layers.length === 0; $('saveProject').disabled = false;
       render();
       const loose = layers.reduce((n, l) => n + l.loose, 0);
       const sheets = G.tiles.length;
@@ -1001,7 +1001,14 @@
   function drawPreview() {
     const { W, H } = G;
     setSize(W, H);
-    const img = ctx.createImageData(W, H), d = img.data, cc = bareRGB(ctl());
+    const img = paintedImage();
+    ctx.putImageData(img, 0, 0);
+    base = img;
+    drawTileLines();
+  }
+  function paintedImage() {
+    const { W, H } = G;
+    const img = new ImageData(W, H), d = img.data, cc = bareRGB(ctl());
     for (let i = 0; i < W * H; i++) { d[i * 4] = cc[0]; d[i * 4 + 1] = cc[1]; d[i * 4 + 2] = cc[2]; d[i * 4 + 3] = 255; }
     if (baseLayer) for (let i = 0; i < W * H; i++) if (solid[i] === baseLayer.p.id) { const q = paintAt(baseLayer, i); d[i * 4] = q[0]; d[i * 4 + 1] = q[1]; d[i * 4 + 2] = q[2]; }
     for (const ly of layers) {
@@ -1009,9 +1016,49 @@
       for (let i = 0; i < W * H; i++) if (o[i]) { const q = paintAt(ly, i); d[i * 4] = q[0]; d[i * 4 + 1] = q[1]; d[i * 4 + 2] = q[2]; }
     }
     for (const tu of touchups) { const q = tu.can.rgb; for (let i = 0; i < W * H; i++) if (tu.m[i]) { d[i * 4] = q[0]; d[i * 4 + 1] = q[1]; d[i * 4 + 2] = q[2]; } }
-    ctx.putImageData(img, 0, 0);
-    base = img;
-    drawTileLines();
+    return img;
+  }
+  // ---------- printable test sheet ----------
+  // A letter-size page: the painted result, every stencil small, and the paints, so you can
+  // check the look and colors (markers, paint chips) before cutting any vinyl.
+  function printSheet() {
+    if (!layers.length) return;
+    const c = ctl(), url = img => { const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height; cv.getContext('2d').putImageData(img, 0, 0); return cv.toDataURL('image/png'); };
+    const stencilUrl = (ly, mk) => { const img = new ImageData(G.W, G.H); stencilPixels(ly, img.data, G.W, G.H, false, mk); return url(img); };
+    const nm = cn => `${cn.letter ? cn.letter + ' ' : ''}${cn.brand && !cn.custom ? escHtml(brandName(cn.brand)) + ' ' : ''}${cn.hex}`;
+    const sw = hx => `<span class="sw" style="background:${hx}"></span>`;
+    const cards = [];
+    if (baseLayer) cards.push(`<div class="card"><div class="base" style="background:${hex(bareRGB(c))}"></div><p><b>Base coat</b><br>${layerCans(baseLayer).map(cn => sw(cn.hex) + nm(cn)).join('<br>')}</p></div>`);
+    for (const ly of layers) {
+      cards.push(`<div class="card"><img src="${stencilUrl(ly, null)}"><p><b>Stencil ${ly.index + 1}</b><br>${layerCans(ly).map(cn => sw(cn.hex) + nm(cn)).join('<br>')}</p></div>`);
+    }
+    touchups.forEach(tu => cards.push(`<div class="card"><p><b>Touch-up ${tu.index + 1}</b><br>${sw(tu.can.hex)}${nm(tu.can)}</p></div>`));
+    const sl = shoppingList(c), wIn = G.wMM / IN, hIn = G.hMM / IN, scale = Math.max(wIn / 4.6, hIn / 4.9);
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>Test sheet: ${escHtml(S.name)}</title><style>
+      @page { size: letter; margin: 0.4in; }
+      body { font: 11px/1.35 system-ui, sans-serif; color: #111; margin: 0; padding: 12px; }
+      h1 { font-size: 16px; margin: 0 0 4px; } .muted { color: #555; }
+      .top { display: flex; gap: 14px; align-items: flex-start; }
+      .top img { width: ${(wIn / scale).toFixed(2)}in; height: ${(hIn / scale).toFixed(2)}in; border: 1px solid #999; image-rendering: pixelated; }
+      .grid { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+      .card { width: 1.1in; break-inside: avoid; } .card img, .card .base { width: 1.1in; height: ${(1.1 * hIn / wIn).toFixed(2)}in; border: 1px solid #999; display: block; }
+      .card p { margin: 3px 0 0; font-size: 9px; }
+      .sw { display: inline-block; width: 10px; height: 10px; border: 1px solid #666; margin-right: 4px; vertical-align: -1px; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+      img, .base { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+      ul { padding-left: 16px; margin: 4px 0; } button { font: inherit; padding: 6px 14px; margin-bottom: 8px; }
+      @media print { button { display: none; } }
+    </style></head><body>
+      <button onclick="print()">Print</button>
+      <h1>Test sheet: ${escHtml(S.name)}</h1>
+      <p class="muted">${fmtLen(G.wMM, 'in')} × ${fmtLen(G.hMM, 'in')} picture, shown at 1:${scale.toFixed(1)}. ${layers.length} stencil${layers.length === 1 ? '' : 's'}${baseLayer ? ' + base coat' : ''}${touchups.length ? ` + ${touchups.length} touch-up${touchups.length === 1 ? '' : 's'}` : ''}. Color in the stencils with markers or paint chips to check the look before cutting. Printer colors are only close to real paint.</p>
+      <div class="top"><img src="${url(paintedImage())}">
+        <div><b>Paints${sl.br ? ` (${escHtml(sl.br.label)})` : ''}</b><ul>${sl.items.map(it => `<li>${sw(it.hex)}${escHtml(it.name)}: ${escHtml(it.use.join(', '))}</li>`).join('')}</ul>
+        <p>${escHtml(costText(sl).line)}</p></div></div>
+      <div class="grid">${cards.join('')}</div>
+      <p class="muted">Stencil pictures: color = holes you spray through. Made with Stencil Maker.</p>
+    </body></html>`;
+    const w = window.open(URL.createObjectURL(new Blob([html], { type: 'text/html' })), '_blank');
+    if (!w) setStatus('Your browser blocked the test sheet window: allow pop-ups for this page and try again.');
   }
 
   // Stencil material is drawn hatched, in a gray that contrasts with the paint, so the holes
@@ -1796,6 +1843,7 @@
   }
 
   $('exportZip').addEventListener('click', exportZip);
+  $('printSheet').addEventListener('click', printSheet);
   $('downloadLayer').addEventListener('click', () => {
     const ly = layers.find(l => l.p.id === S.view.id);
     if (!ly) return;
@@ -2085,7 +2133,7 @@
     updateSideInfo(); schedule();
   });
   window.addEventListener('resize', () => { if (!S.img) return; if (S.view.type === 'steps') drawSteps(); else if (S.view.type === 'compare') drawCompare(); fitCanvas(); });
-  window.StencilApp = { get dbg() { return { solid, prep, bins, quant, imp, outside, keys, touchups }; }, S, makeProject, openProject, get layers() { return layers; }, get G() { return G; }, loadFile, exportZip, sheetSVG, guideText, ctl };
+  window.StencilApp = { printSheet, get dbg() { return { solid, prep, bins, quant, imp, outside, keys, touchups }; }, S, makeProject, openProject, get layers() { return layers; }, get G() { return G; }, loadFile, exportZip, sheetSVG, guideText, ctl };
   // ---------- simple / all settings, saved settings ----------
   function setMode(m) {
     document.body.classList.toggle('simple', m === 'simple');
