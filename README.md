@@ -42,6 +42,9 @@ leaves your computer (no uploads, no account).
      computer and the cans are added there. Then set **Paint brand** to **My paints on hand**
      and every color comes from your own cans. Stencils that end up with the same single can are
      merged into one. The list lives in each browser (no account, no server).
+     **My paints first, buy the rest** (Montana GOLD or Rust-Oleum 2X) uses your cans wherever
+     they're close enough and picks cans to buy for the rest; **Use my paints** sets how close
+     is close enough. The shopping list marks what you have and what to **Buy**.
    - Click a color swatch to set it to the paint you actually have.
    - **Base coat** (marked B): one color is painted over the whole canvas first with a roller
      or spray, so it needs no stencil: one less stencil to cut for the same picture. With
