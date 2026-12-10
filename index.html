@@ -67,6 +67,9 @@
           <option>2</option><option>3</option><option>4</option><option>5</option><option>6</option>
           <option>7</option><option>8</option><option>9</option><option>10</option>
         </select></div>
+      <div class="row"><label for="bgFill">Background</label>
+        <select id="bgFill"><option value="base" selected>Flat: bare canvas / base coat</option><option value="dark">Flat: darkest paint</option></select></div>
+      <div class="row"><label></label><button id="findBg" class="btn small" disabled title="Find the photo's background and make it one flat color: fewer layers, less cutting">Flatten background</button><span class="hint inline">then fix it with the Background brush</span></div>
       <div class="row"><label></label><button id="showOptions" class="btn small" disabled title="See this picture with fewer and more layers side by side">Show me 3 options</button></div>
       <div class="row adv" id="accuracyRow"><label for="accuracy">Color accuracy</label><input type="range" id="accuracy" min="1" max="5" value="3"><output></output></div>
       <div class="row"><label for="colorStyle">Style</label>
@@ -162,6 +165,13 @@
         <button class="btn small" data-tool="erase">Erase marks</button>
         <button class="btn small" data-tool="color">Pick must-have color</button>
         <button class="btn small" data-tool="area" title="Paint where a must-have color may be used">Color area</button>
+        <button class="btn small" data-tool="bg" title="Paint the background: it becomes one flat color and stops using up layers">Background</button>
+        <span id="bgWrap" class="tools" hidden>
+          <button id="findBg2" class="btn small" title="Find the background automatically">Find it for me</button>
+          <label class="brush" title="How different a color may be and still count as background">match <input type="range" id="bgTol" min="6" max="40" value="16"></label>
+          <label class="brush"><input type="checkbox" id="bgErase">erase</label>
+          <button id="clearBg" class="btn small">Clear</button>
+        </span>
         <span id="areaWrap" class="tools" hidden>
           <label class="brush">for color <select id="areaPin"></select></label>
           <label class="brush"><input type="checkbox" id="areaErase">erase</label>

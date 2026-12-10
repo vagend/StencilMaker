@@ -36,11 +36,12 @@
     tool: 'crop', // Photo tab tool: crop | mark | erase | color
     mark: null,  // canvas (photo display size): painted "important" areas
     markVersion: 0,
+    bg: null, bgVersion: 0, // painted background (photo display size) that becomes one flat color
     canOverride: {}, // your paint for a computed can color: { '#computed': '#yours' }
     areaVersion: 0, // bumps when a must-have color's area is painted
     areaPin: 0,  // which must-have color the Color area tool paints for
   };
-  let outside = null; // working pixels the photo doesn't cover (bare canvas), or null
+  let outside = null, bgMask = null; // working pixels the photo doesn't cover (bare canvas), or null
   let imp = null; // important areas in working pixels (1 = important), or null if none
   let G = null, prep = null, bins = null, quant = null, labels = null, solid = null, layers = [];
   let Z = null; // spray zones: { cans: [{ rgb, hex, orig, letter }], byId: { [id]: { can: Uint8Array|null, list: [can index, biggest first] } } }
@@ -66,7 +67,7 @@
       canvasColor: $('canvasColor').value,
       brand: $('brand').value, minePrefer: +$('minePrefer').value,
       baseCoat: $('baseCoat').value,
-      minDetail: +$('minDetail').value, weedClean: $('weedClean').value === 'on', bridgeWidth: +$('bridgeWidth').value,
+      bgFill: $('bgFill').value, minDetail: +$('minDetail').value, weedClean: $('weedClean').value === 'on', bridgeWidth: +$('bridgeWidth').value,
       bridgeMode: $('bridgeMode').value, extraBridges: $('extraBridges').checked, touchUp: +$('touchUp').value,
       smoothCurves: +$('smoothCurves').value,
       get cropShape() { return String(this.height / this.width); }, // picture shape: height / width
@@ -133,6 +134,13 @@
       outside = new Uint8Array(G.W * G.H);
       const x0 = Math.round(pr.x), x1 = Math.round(pr.x + pr.w), y0 = Math.round(pr.y), y1 = Math.round(pr.y + pr.h);
       for (let y = 0; y < G.H; y++) for (let xx = 0; xx < G.W; xx++) if (xx < x0 || xx >= x1 || y < y0 || y >= y1) outside[y * G.W + xx] = 1;
+    }
+    // Flat background: those pixels get no photo colors (so they don't use up layers), and
+    // later become bare canvas / base coat, or the darkest paint.
+    bgMask = S.bg && S.bgVersion ? paintedMask(S.bg) : null;
+    if (bgMask) {
+      if (!outside) outside = new Uint8Array(G.W * G.H);
+      for (let i = 0; i < bgMask.length; i++) if (bgMask[i]) { if (outside[i]) bgMask[i] = 0; else outside[i] = 1; }
     }
     const d = x.getImageData(0, 0, G.W, G.H).data;
     const C = c.contrast * 1.28, cf = (259 * (C + 255)) / (255 * (259 - C)), B = c.brightness * 1.28, sat = c.saturation / 100;
@@ -746,7 +754,7 @@
     try {
       const c = ctl();
       G = geometry(c);
-      const kPrep = JSON.stringify([S.imgId, S.crop, G.W, G.H, c.brightness, c.contrast, c.saturation, c.smoothing, S.markVersion]);
+      const kPrep = JSON.stringify([S.imgId, S.crop, G.W, G.H, c.brightness, c.contrast, c.saturation, c.smoothing, S.markVersion, S.bgVersion]);
       if (kPrep !== keys.prep) {
         imp = importantMask();
         prep = prepare(c);
@@ -763,10 +771,15 @@
         updatePalette(a.q);
         keys.assign = kAssign; keys.clean = null;
       }
-      const kClean = JSON.stringify([kAssign, c.minDetail]);
+      const kClean = JSON.stringify([kAssign, c.minDetail, c.bgFill]);
       if (kClean !== keys.clean) {
         solid = cleanLabels(labels, c.minDetail * G.ppm, quant.colors.length);
         if (outside) for (let i = 0; i < solid.length; i++) if (outside[i]) solid[i] = 255; // no paint where there's no photo
+        if (bgMask && c.bgFill === 'dark') {
+          let dk = -1;
+          for (let id = 0; id < (quant.K0 || quant.colors.length); id++) if (dk < 0 || quant.lightness[id] < quant.lightness[dk]) dk = id;
+          if (dk >= 0) for (let i = 0; i < solid.length; i++) if (bgMask[i]) solid[i] = dk;
+        }
         keys.clean = kClean;
       }
       pickBase(S.palette, solid, c);
@@ -780,7 +793,7 @@
       layers = buildLayers(c);
       baseLayer = buildBaseLayer(c);
       touchups = buildTouchups(c);
-      $('exportZip').disabled = $('printSheet').disabled = $('showOptions').disabled = layers.length === 0; $('saveProject').disabled = false;
+      $('exportZip').disabled = $('printSheet').disabled = $('showOptions').disabled = layers.length === 0; $('findBg').disabled = false; $('saveProject').disabled = false;
       render();
       const loose = layers.reduce((n, l) => n + l.loose, 0);
       const sheets = G.tiles.length;
@@ -885,6 +898,7 @@
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(S.img, ph.x, ph.y, ph.w, ph.h);
     if (S.mark && S.markVersion && S.tool !== 'area') { ctx.globalAlpha = 0.45; ctx.drawImage(S.mark, ph.x, ph.y, ph.w, ph.h); ctx.globalAlpha = 1; }
+    if (S.bg && S.bgVersion) drawBg(ph);
     if (S.tool === 'area') S.pins.forEach((pin, i) => { if (pin.area && pin.areaUsed) drawArea(pin, ph, i === S.areaPin); });
     // Dim what falls off the canvas.
     ctx.fillStyle = 'rgba(30,32,36,.62)';
@@ -906,6 +920,68 @@
     if (!tmpCrop) syncPhotoSize();
   }
   // A must-have color's area: stripes in its color and white, so it shows on any photo.
+  // The flat background, shown as blue stripes over the photo.
+  function drawBg(ph) {
+    const t = document.createElement('canvas'); t.width = S.bg.width; t.height = S.bg.height;
+    const x = t.getContext('2d'), st = document.createElement('canvas'); st.width = st.height = 12;
+    const sx = st.getContext('2d');
+    sx.fillStyle = 'rgba(40,120,255,.55)'; sx.fillRect(0, 0, 12, 12);
+    sx.strokeStyle = 'rgba(255,255,255,.7)'; sx.lineWidth = 2; sx.beginPath(); sx.moveTo(0, 12); sx.lineTo(12, 0); sx.stroke();
+    x.drawImage(S.bg, 0, 0); x.globalCompositeOperation = 'source-in';
+    x.fillStyle = x.createPattern(st, 'repeat'); x.fillRect(0, 0, t.width, t.height);
+    ctx.save(); ctx.globalAlpha = S.tool === 'bg' ? 0.85 : 0.5; ctx.drawImage(t, ph.x, ph.y, ph.w, ph.h); ctx.restore();
+  }
+  // Find the background: grow from the photo's edges over pixels that change gently and
+  // stay close to the edge colors. Paint over the result to fix what it got wrong.
+  function findBackground() {
+    if (!S.img) return;
+    const bg = bgCanvas(), W = bg.width, H = bg.height, N = W * H;
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const cx = cv.getContext('2d', { willReadFrequently: true });
+    cx.drawImage(S.img, 0, 0, W, H);
+    const d = cx.getImageData(0, 0, W, H).data, lab = new Float32Array(N * 3);
+    for (let i = 0; i < N; i++) { const L = Quant.rgbToLab([d[i * 4], d[i * 4 + 1], d[i * 4 + 2]]); lab[i * 3] = L[0]; lab[i * 3 + 1] = L[1]; lab[i * 3 + 2] = L[2]; }
+    // smooth a little so grain and noise don't stop the fill
+    const sm = new Float32Array(N * 3);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) for (let k = 0; k < 3; k++) {
+      let a = 0, n = 0;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < W && yy < H) { a += lab[(yy * W + xx) * 3 + k]; n++; } }
+      sm[(y * W + x) * 3 + k] = a / n;
+    }
+    const tol = +$('bgTol').value, step = 2 + tol / 6;
+    const edge = []; for (let x = 0; x < W; x++) edge.push(x, (H - 1) * W + x); for (let y = 0; y < H; y++) edge.push(y * W, y * W + W - 1);
+    // the most common edge color is the background's
+    const groups = [];
+    for (const i of edge) {
+      let g = groups.find(g => Math.hypot(g.L - sm[i * 3], g.a - sm[i * 3 + 1], g.b - sm[i * 3 + 2]) < tol);
+      if (!g) groups.push(g = { L: sm[i * 3], a: sm[i * 3 + 1], b: sm[i * 3 + 2], n: 0 });
+      g.n++;
+    }
+    groups.sort((p, q) => q.n - p.n);
+    const keep = groups.filter(g => g.n >= 0.08 * edge.length);
+    const near = i => keep.some(g => Math.hypot(g.L - sm[i * 3], g.a - sm[i * 3 + 1], g.b - sm[i * 3 + 2]) < tol * 1.6);
+    const m = new Uint8Array(N), st = [];
+    for (const i of edge) if (!m[i] && near(i)) { m[i] = 1; st.push(i); }
+    while (st.length) {
+      const i = st.pop(), x = i % W, y = (i / W) | 0;
+      for (const [xx, yy] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) {
+        if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+        const j = yy * W + xx;
+        if (m[j]) continue;
+        if (Math.hypot(sm[i * 3] - sm[j * 3], sm[i * 3 + 1] - sm[j * 3 + 1], sm[i * 3 + 2] - sm[j * 3 + 2]) > step || !near(j)) continue;
+        m[j] = 1; st.push(j);
+      }
+    }
+    const out = new ImageData(W, H);
+    for (let i = 0; i < N; i++) if (m[i]) { out.data[i * 4] = 40; out.data[i * 4 + 1] = 120; out.data[i * 4 + 2] = 255; out.data[i * 4 + 3] = 255; }
+    const bx = bg.getContext('2d');
+    bx.clearRect(0, 0, W, H); bx.putImageData(out, 0, 0);
+    S.bgVersion++;
+    S.view = { type: 'photo' }; S.tool = 'bg';
+    const pct = Math.round(m.reduce((a, b) => a + b, 0) / N * 100);
+    drawPhoto(); updateViewBar(); renderTabs(); schedule(0);
+    setStatus(pct ? `Found the background (${pct}% of the photo, blue stripes). Brush over anything it missed; tick erase to take parts back.` : 'Couldn\'t find a plain background. Paint it with the Background brush instead.');
+  }
   function drawArea(pin, ph, current) {
     const t = document.createElement('canvas'); t.width = pin.area.width; t.height = pin.area.height;
     const x = t.getContext('2d'), st = document.createElement('canvas'); st.width = st.height = 16;
@@ -1588,7 +1664,9 @@
     $('undo').hidden = $('clearEdits').hidden = $('downloadLayer').hidden = !isLayer;
     $('photoTools').hidden = v.type !== 'photo';
     for (const b of document.querySelectorAll('#photoTools [data-tool]')) b.classList.toggle('active', b.dataset.tool === S.tool);
-    $('brushWrap').hidden = !['mark', 'erase', 'area'].includes(S.tool);
+    $('brushWrap').hidden = !['mark', 'erase', 'area', 'bg'].includes(S.tool);
+    $('bgWrap').hidden = S.tool !== 'bg';
+    $('clearBg').disabled = !S.bgVersion;
     $('areaWrap').hidden = S.tool !== 'area';
     if (S.tool === 'area') {
       if (S.areaPin >= S.pins.length) S.areaPin = Math.max(0, S.pins.length - 1);
@@ -1606,6 +1684,7 @@
       mark: 'Scroll to zoom in. Paint over the parts that matter most (face, hands, guitar). They get priority for colors and keep more detail.',
       erase: 'Paint to remove important-area marks.',
       color: 'Scroll or + to zoom in for precision (right-drag or Space+drag to move around). Click a color that must get its own stencil. It is added on top of the normal layers (none given up). To use it only in one spot (say, red only on the guitar), click “everywhere ✎” on its chip in Layers, or use Color area.',
+      bg: 'Paint the background (blue stripes): it becomes one flat color, set under Layers → Background, and uses no layers. “Find it for me” finds it from the photo edges; “match” sets how far it spreads. Tick erase to take parts back.',
       area: 'Scroll or + to zoom in for precise edges (right-drag or Space+drag to move around). Paint where this must-have color may be used. Outside the painted area the photo keeps its normal layers. A color with no area painted is used everywhere it matches.',
     }[S.tool];
     else if (v.type === 'preview') h = touchups.length ? 'What the painted canvas will look like after the touch-ups fill the bridge lines. Click a color to open its stencil.' : 'What the painted canvas will look like, including bridge gaps. Click a color to open its stencil.';
@@ -1674,7 +1753,7 @@
   // Photo tab: what a drag does depends on the tool and, for Move / size, where it starts.
   function photoDragStart(p) {
     if (S.tool === 'area' && !S.pins[S.areaPin]) { setStatus('Pick a must-have color first (Pick must-have color), then paint where it may be used.'); return 'none'; }
-    if (S.tool === 'mark' || S.tool === 'erase' || S.tool === 'area') { paintMark(p, p); return 'paint'; }
+    if (S.tool === 'mark' || S.tool === 'erase' || S.tool === 'area' || S.tool === 'bg') { paintMark(p, p); return 'paint'; }
     if (S.tool !== 'crop') return 'click';
     const L = photoLayout(), hs = handleSize() * 1.3, cs = photoCorners(L.photo);
     drag.L = L; drag.crop = { ...S.crop };
@@ -1696,9 +1775,14 @@
     const px = d.dx > 0 ? d.ax : d.ax - pw, py = d.dy > 0 ? d.ay : d.ay - ph;
     return limitCrop(cropFromPhoto(L, px, py, pw));
   }
-  const paintDone = () => { if (S.tool === 'area') S.areaVersion++; else S.markVersion++; };
+  const paintDone = () => { if (S.tool === 'area') S.areaVersion++; else if (S.tool === 'bg') S.bgVersion++; else S.markVersion++; };
+  function bgCanvas() {
+    if (!S.bg) { S.bg = document.createElement('canvas'); S.bg.width = S.mark.width; S.bg.height = S.mark.height; }
+    return S.bg;
+  }
   function paintMark(a, b) {
     let target = S.mark, erase = S.tool === 'erase';
+    if (S.tool === 'bg') { target = bgCanvas(); erase = $('bgErase').checked; }
     if (S.tool === 'area') {
       const pin = S.pins[S.areaPin];
       if (!pin.area) { pin.area = document.createElement('canvas'); pin.area.width = S.mark.width; pin.area.height = S.mark.height; }
@@ -1929,7 +2013,7 @@
       const sc = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
       S.mark = document.createElement('canvas');
       S.mark.width = Math.round(img.naturalWidth * sc); S.mark.height = Math.round(img.naturalHeight * sc);
-      S.markVersion = 0; S.tool = 'crop';
+      S.markVersion = 0; S.tool = 'crop'; S.bg = null; S.bgVersion = 0;
       if (!proj) { const d = Presets.def(); if (d) applySettings(d); }
       S.crop = shapeCrop(+ctl().cropShape);
       if (proj) await applyProject(proj);
@@ -1981,6 +2065,7 @@
     const st = projectState();
     st.image = await dataUrlOf(await photoBlob());
     st.mark = S.markVersion ? S.mark.toDataURL('image/png') : null;
+    st.bg = S.bgVersion ? S.bg.toDataURL('image/png') : null;
     return st;
   }
   function applySettings(settings) {
@@ -2008,6 +2093,11 @@
       const m = new Image();
       await new Promise(r => { m.onload = m.onerror = r; m.src = pj.mark; });
       if (m.width) { S.mark.getContext('2d').drawImage(m, 0, 0, S.mark.width, S.mark.height); S.markVersion = 1; }
+    }
+    if (pj.bg) {
+      const m = new Image();
+      await new Promise(r => { m.onload = m.onerror = r; m.src = pj.bg; });
+      if (m.width) { bgCanvas().getContext('2d').drawImage(m, 0, 0, S.bg.width, S.bg.height); S.bgVersion = 1; }
     }
     if (S.palette.length) S.view = { type: 'preview' };
   }
@@ -2095,6 +2185,10 @@
   for (const b of document.querySelectorAll('#photoTools [data-tool]')) {
     b.addEventListener('click', () => { S.tool = b.dataset.tool; canvas.style.cursor = 'crosshair'; if (S.img && S.view.type === 'photo') drawPhoto(); updateViewBar(); });
   }
+  $('findBg').addEventListener('click', findBackground);
+  $('findBg2').addEventListener('click', findBackground);
+  $('bgTol').addEventListener('change', () => { if (S.bgVersion) findBackground(); });
+  $('clearBg').addEventListener('click', () => { if (!S.bg) return; S.bg.getContext('2d').clearRect(0, 0, S.bg.width, S.bg.height); S.bgVersion = 0; drawPhoto(); updateViewBar(); schedule(0); });
   $('areaPin').addEventListener('change', e => { S.areaPin = +e.target.value || 0; drawPhoto(); updateViewBar(); });
   $('clearArea').addEventListener('click', () => {
     const pin = S.pins[S.areaPin];
