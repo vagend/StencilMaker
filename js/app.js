@@ -66,7 +66,7 @@
       canvasColor: $('canvasColor').value,
       brand: $('brand').value, minePrefer: +$('minePrefer').value,
       baseCoat: $('baseCoat').value,
-      minDetail: +$('minDetail').value, bridgeWidth: +$('bridgeWidth').value,
+      minDetail: +$('minDetail').value, weedClean: $('weedClean').value === 'on', bridgeWidth: +$('bridgeWidth').value,
       bridgeMode: $('bridgeMode').value, extraBridges: $('extraBridges').checked, touchUp: +$('touchUp').value,
       smoothCurves: +$('smoothCurves').value,
       get cropShape() { return String(this.height / this.width); }, // picture shape: height / width
@@ -658,6 +658,14 @@
     const tw = t.x1 - t.x0, th = t.y1 - t.y0, SW = t.sx1 - t.sx0, SH = t.sy1 - t.sy0, { ox, oy } = t;
     const s = new Uint8Array(SW * SH);
     for (let y = 0; y < th; y++) s.set(m.subarray((t.y0 + y) * G.W + t.x0, (t.y0 + y) * G.W + t.x1), (y + oy) * SW + ox);
+    if (c.weedClean) {
+      // Clean up hard-to-weed bits: holes thinner than the smallest detail close up, then
+      // vinyl strips that thin are cut away (that spot gets this layer's paint).
+      const r = Math.max(1, Math.round(c.minDetail * G.ppm / 2));
+      let o = dilateSq(erodeSq(s, SW, SH, r), SW, SH, r);
+      o = erodeSq(dilateSq(o, SW, SH, r), SW, SH, r);
+      for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) { const i = (y + oy) * SW + x + ox; s[i] = o[i]; }
+    }
     addRegMarks(s, SW, SH, t, minPx);
     addJoinMarks(s, SW, SH, t);
     let cov = null;
@@ -1014,13 +1022,49 @@
   }
   // The stencil, its holes colored by the paint that goes through each part of it.
   // mask (optional): a zone mask; then its holes are drawn in that mask's paint instead.
+  // Weeding check: spots narrower than the smallest detail. 1 = a thin strip of vinyl that
+  // can tear or lift while weeding, 2 = a thin or tiny hole that's fiddly to weed out.
+  const WEED_VINYL = [255, 0, 200], WEED_HOLE = [0, 170, 255];
+  function erodeSq(m, W, H, r) {
+    let a = m;
+    for (let k = 0; k < r; k++) {
+      const b = a.slice(); // edge pixels stay as they are
+      for (let y = 1; y < H - 1; y++) for (let x = 1, i = y * W + 1; x < W - 1; x++, i++)
+        b[i] = a[i] & a[i - 1] & a[i + 1] & a[i - W] & a[i + W] & a[i - W - 1] & a[i - W + 1] & a[i + W - 1] & a[i + W + 1];
+      a = b;
+    }
+    return a;
+  }
+  const dilateSq = (m, W, H, r) => { const inv = m.map(v => 1 - v); return erodeSq(inv, W, H, r).map(v => 1 - v); };
+  function weedMap(open, W, H) {
+    const r = Math.max(1, Math.round(ctl().minDetail * G.ppm / 2));
+    const vinyl = open.map(v => 1 - v);
+    const keptV = dilateSq(erodeSq(vinyl, W, H, r), W, H, r), keptO = dilateSq(erodeSq(open, W, H, r), W, H, r);
+    const out = new Uint8Array(W * H);
+    let nv = 0, nh = 0;
+    for (let i = 0; i < out.length; i++) {
+      if (vinyl[i] && !keptV[i]) { out[i] = 1; nv++; } else if (open[i] && !keptO[i]) { out[i] = 2; nh++; }
+    }
+    // count spots, not pixels
+    const spots = v => { const seen = new Uint8Array(out.length); let n = 0;
+      for (let i = 0; i < out.length; i++) if (out[i] === v && !seen[i]) { n++; const st = [i]; seen[i] = 1;
+        while (st.length) { const j = st.pop(), x = j % W; for (const q of [j - 1, j + 1, j - W, j + W]) if (q >= 0 && q < out.length && Math.abs(q % W - x) <= 1 && out[q] === v && !seen[q]) { seen[q] = 1; st.push(q); } } }
+      return n; };
+    return { out, vinylSpots: nv ? spots(1) : 0, holeSpots: nh ? spots(2) : 0 };
+  }
+  function layerWeed(ly, mask) {
+    const k = JSON.stringify([mask ? ly.masks.indexOf(mask) : -1, ctl().minDetail]);
+    ly.weedCache = ly.weedCache || {};
+    if (!ly.weedCache[k]) ly.weedCache[k] = weedMap(mask ? mask.m : ly.open, G.W, G.H);
+    return ly.weedCache[k];
+  }
   function stencilPixels(ly, d, W, H, showIssues, mask) {
     const cans = layerCans(ly), dark = cans.reduce((s, c) => s + 0.299 * c.rgb[0] + 0.587 * c.rgb[1] + 0.114 * c.rgb[2], 0) / cans.length;
     const [m0, m1] = sheetColors(mask ? mask.can.rgb : [dark, dark, dark]), loose = showIssues && ly.loose;
-    const open = mask ? mask.m : ly.open;
+    const open = mask ? mask.m : ly.open, wd = showIssues && S.weed ? layerWeed(ly, mask).out : null;
     for (let y = 0, i = 0; y < H; y++) {
       for (let x = 0; x < W; x++, i++) {
-        const c = showIssues && !mask && ly.bridges[i] ? BRIDGE : open[i] ? (mask ? mask.can.rgb : paintAt(ly, i)) : loose && !mask && ly.islands[i] ? ISLAND : (x + y) % 14 < 3 ? m1 : m0;
+        const c = wd && wd[i] ? (wd[i] === 1 ? WEED_VINYL : WEED_HOLE) : showIssues && !mask && ly.bridges[i] ? BRIDGE : open[i] ? (mask ? mask.can.rgb : paintAt(ly, i)) : loose && !mask && ly.islands[i] ? ISLAND : (x + y) % 14 < 3 ? m1 : m0;
         d[i * 4] = c[0]; d[i * 4 + 1] = c[1]; d[i * 4 + 2] = c[2]; d[i * 4 + 3] = 255;
       }
     }
@@ -1488,6 +1532,12 @@
           : 'Color = holes you spray through.';
       h += ' Hatched gray = stencil material.';
       if (G.tiles.length > 1) h += ' Blue labels name each piece like its cut file.';
+      if (S.weed) {
+        const w = layerWeed(ly, mk);
+        h = (w.vinylSpots || w.holeSpots)
+          ? `Weeding check: ${w.vinylSpots} pink spot${w.vinylSpots === 1 ? '' : 's'} = vinyl thinner than ${ctl().minDetail.toFixed(1)} mm that can tear or lift; ${w.holeSpots} blue spot${w.holeSpots === 1 ? '' : 's'} = holes that thin or tiny, fiddly to weed. ${ctl().weedClean ? 'The rest sit on piece edges or need a bigger Smallest detail (All settings). ' : 'Set Hard-to-weed bits to “Clean them up” (Cutting) to remove most of them. '}`
+          : `Weeding check: nothing thinner than ${ctl().minDetail.toFixed(1)} mm on this ${mk ? 'mask' : 'stencil'}. `;
+      }
       if (ctl().bridgeMode === 'keep') h += ' Separate pieces stay on the transfer tape.';
       else h += ly.loose ? ' Red = loose pieces: drag across a gap to add a bridge, or click a red piece to let it fall out.'
         : ' Orange = bridges: drag across a gap to add your own, or click a bridged piece to let it fall out instead.';
@@ -1500,8 +1550,15 @@
     mb.innerHTML = '';
     const lyM = isLayer && layers.find(l => l.p.id === v.id);
     const extra = lyM ? layerCans(lyM).slice(1) : [];
-    mb.hidden = !extra.length;
-    if (!mb.hidden) {
+    mb.hidden = !isLayer;
+    if (isLayer) {
+      const wb = document.createElement('button');
+      wb.className = 'btn small' + (S.weed ? ' active' : ''); wb.textContent = 'Weeding check';
+      wb.title = 'Show spots that are hard to cut or weed';
+      wb.addEventListener('click', () => { S.weed = !S.weed; render(); });
+      mb.appendChild(wb);
+    }
+    if (extra.length) {
       ['Stencil', ...extra.map(cn => `Mask ${cn.letter}`)].forEach((t, k) => {
         const b = document.createElement('button');
         b.className = 'btn small' + ((v.mask || 0) === k ? ' active' : ''); b.textContent = t;
