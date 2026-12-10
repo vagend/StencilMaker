@@ -182,6 +182,36 @@ const Quant = (() => {
     return { binLabel, colors, lightness, pinned, error: err / tot };
   }
 
+  // Realistic without spray zones: a stencil gets one paint, and the average of everything
+  // at that brightness (hair + skin + background) comes out gray and muddy. Instead use the
+  // color of the biggest same-hue area in each band. Gray only wins when it's clearly the
+  // biggest (1.5x the biggest colored area).
+  function vividBands(bins, q) {
+    const { m, lab, rgb, count } = bins, k = q.colors.length, S = 12;
+    const acc = new Float64Array(k * (S + 1) * 4);
+    for (let j = 0; j < m; j++) {
+      const a = lab[j * 3 + 1], b = lab[j * 3 + 2], ch = Math.hypot(a, b);
+      const sec = ch < 10 ? S : Math.floor(((Math.atan2(b, a) / (2 * Math.PI)) + 1) * S) % S;
+      const o = (q.binLabel[j] * (S + 1) + sec) * 4, w = count[j];
+      acc[o] += rgb[j * 3] * w; acc[o + 1] += rgb[j * 3 + 1] * w; acc[o + 2] += rgb[j * 3 + 2] * w; acc[o + 3] += w;
+    }
+    const colors = q.colors.map((old, i) => {
+      // neighbouring hue sectors count together, so one hue split across a border still wins
+      let best = -1, bw = 0;
+      for (let s = 0; s < S; s++) {
+        const w = acc[(i * (S + 1) + s) * 4 + 3] + 0.5 * (acc[(i * (S + 1) + (s + S - 1) % S) * 4 + 3] + acc[(i * (S + 1) + (s + 1) % S) * 4 + 3]);
+        if (w > bw) { bw = w; best = s; }
+      }
+      const gw = acc[(i * (S + 1) + S) * 4 + 3];
+      if (best < 0 || gw > 1.5 * bw) best = S;
+      const secs = best === S ? [S] : [best, (best + S - 1) % S, (best + 1) % S];
+      let r = 0, g = 0, bl = 0, w = 0;
+      for (const s of secs) { const o = (i * (S + 1) + s) * 4, f = s === best ? 1 : 0.5; r += acc[o] * f; g += acc[o + 1] * f; bl += acc[o + 2] * f; w += acc[o + 3] * f; }
+      return w ? [r / w, g / w, bl / w].map(Math.round) : old;
+    });
+    return Object.assign({}, q, { colors });
+  }
+
   // Forced (must-have) colors: each one is ADDED as its own layer on top of the k layers the
   // photo got without them, so no layer is given up to make room. q is the result of
   // valueBands() or cluster() without pins. For every bin and forced color this works out
@@ -255,5 +285,5 @@ const Quant = (() => {
     return out;
   }
 
-  return { makeBins, cluster, valueBands, addForced, forcedPixels, toPixels, rgbToLab };
+  return { makeBins, cluster, valueBands, vividBands, addForced, forcedPixels, toPixels, rgbToLab };
 })();

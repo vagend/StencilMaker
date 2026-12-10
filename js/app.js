@@ -221,6 +221,10 @@
     return Quant.addForced(bins, photoColors(c), pins);
   }
   function photoColors(c) {
+    const q = photoColors0(c);
+    return c.colorStyle === 'value' && !c.zones ? Quant.vividBands(bins, q) : q;
+  }
+  function photoColors0(c) {
     if (c.colorStyle === 'value') {
       // Realistic: brightness steps.
       if (c.nColors !== 'auto') return Quant.valueBands(bins, +c.nColors);
@@ -701,7 +705,7 @@
         keys.prep = kPrep; keys.quant = null;
       }
       const pins = pinColors();
-      const kQuant = JSON.stringify([kPrep, c.nColors, c.colorStyle, pins, c.nColors === 'auto' ? c.accuracy : 0]);
+      const kQuant = JSON.stringify([kPrep, c.nColors, c.colorStyle, c.colorStyle === 'value' && c.zones, pins, c.nColors === 'auto' ? c.accuracy : 0]);
       if (kQuant !== keys.quant) { quant = chooseColors(c, pins); keys.quant = kQuant; keys.assign = null; }
       const kAssign = JSON.stringify([kQuant, S.areaVersion, S.pins.map(p => !!p.areaUsed)]);
       if (kAssign !== keys.assign) {
