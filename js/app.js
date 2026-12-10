@@ -793,7 +793,7 @@
       layers = buildLayers(c);
       baseLayer = buildBaseLayer(c);
       touchups = buildTouchups(c);
-      $('exportZip').disabled = $('printSheet').disabled = $('showOptions').disabled = layers.length === 0; $('findBg').disabled = false; $('saveProject').disabled = false;
+      $('exportZip').disabled = $('printSheet').disabled = $('showOptions').disabled = layers.length === 0; $('findBg').disabled = $('findFaces').disabled = false; $('saveProject').disabled = false;
       render();
       const loose = layers.reduce((n, l) => n + l.loose, 0);
       const sheets = G.tiles.length;
@@ -816,6 +816,7 @@
       if (sheets > 1) msg += ` × ${sheets} sheets each`;
       if (loose) msg += ` · ${loose} loose piece${loose === 1 ? '' : 's'} to fix (red)`;
       msg += warn + ` · ${Math.round(performance.now() - t0)} ms`;
+      if (S.faceNote) { msg += ` · ${S.faceNote}`; S.faceNote = null; }
       setStatus(msg);
       autosave();
     } catch (e) {
@@ -931,6 +932,64 @@
     x.fillStyle = x.createPattern(st, 'repeat'); x.fillRect(0, 0, t.width, t.height);
     ctx.save(); ctx.globalAlpha = S.tool === 'bg' ? 0.85 : 0.5; ctx.drawImage(t, ph.x, ph.y, ph.w, ph.h); ctx.restore();
   }
+  // ---------- faces ----------
+  // Faces are found with pico.js (MIT, runs in the browser, loaded only when needed) and
+  // marked important, so they get more color detail and no speckle clean-up. The photo is
+  // also searched turned a little each way, since faces on stage are often tilted.
+  const loadScript = src => new Promise((res, rej) => { const el = document.createElement('script'); el.src = src; el.onload = res; el.onerror = rej; document.head.append(el); });
+  let picoCls = null;
+  async function detectFaces(img) {
+    if (!picoCls) {
+      await loadScript('js/vendor/pico.js?v=1'); await loadScript('js/vendor/facefinder.js?v=1');
+      picoCls = pico.unpack_cascade(Uint8Array.from(atob(window.PICO_FACEFINDER), ch => ch.charCodeAt(0)));
+    }
+    const sc = Math.min(1, 640 / Math.max(img.naturalWidth, img.naturalHeight)), W = Math.round(img.naturalWidth * sc), H = Math.round(img.naturalHeight * sc);
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const x = cv.getContext('2d', { willReadFrequently: true }), found = [];
+    for (const deg of [0, -20, 20, -35, 35]) {
+      const th = deg * Math.PI / 180;
+      x.setTransform(1, 0, 0, 1, 0, 0); x.fillStyle = '#808080'; x.fillRect(0, 0, W, H);
+      x.translate(W / 2, H / 2); x.rotate(th); x.drawImage(img, -W / 2, -H / 2, W, H);
+      const d = x.getImageData(0, 0, W, H).data, g = new Uint8Array(W * H);
+      for (let i = 0; i < W * H; i++) g[i] = (2 * d[i * 4] + 7 * d[i * 4 + 1] + d[i * 4 + 2]) / 10;
+      let dets = pico.run_cascade({ pixels: g, nrows: H, ncols: W, ldim: W }, picoCls, { shiftfactor: 0.1, minsize: Math.max(24, Math.min(W, H) / 20), maxsize: 1000, scalefactor: 1.1 });
+      dets = pico.cluster_detections(dets, 0.2);
+      for (const [r, c, size, q] of dets) {
+        const dx = c - W / 2, dy = r - H / 2;
+        const ox = dx * Math.cos(th) + dy * Math.sin(th), oy = -dx * Math.sin(th) + dy * Math.cos(th);
+        found.push({ u: (ox + W / 2) / W, v: (oy + H / 2) / H, s: size / Math.max(W, H), q, deg });
+      }
+    }
+    found.sort((a, b) => b.q - a.q);
+    const best = found.length ? found[0].q : 0, keep = [];
+    for (const f of found) {
+      if (f.q < Math.max(8, best * 0.45)) continue;
+      if (keep.some(k => Math.hypot((k.u - f.u) * W, (k.v - f.v) * H) < 0.6 * Math.max(k.s, f.s) * Math.max(W, H))) continue;
+      keep.push(f);
+    }
+    return keep;
+  }
+  async function markFaces(auto) {
+    if (!S.img) return;
+    const img = S.img;
+    let faces;
+    try { faces = await detectFaces(img); } catch (e) { if (!auto) setStatus("Couldn't load the face finder."); return; }
+    if (img !== S.img) return; // another photo was opened meanwhile
+    if (!faces.length) { if (!auto) setStatus('No face found. Use Mark important on the Photo tab to paint over faces yourself.'); return; }
+    const m = S.mark.getContext('2d'), M = Math.max(S.mark.width, S.mark.height);
+    m.save(); m.fillStyle = 'rgb(255,40,90)';
+    for (const f of faces) {
+      m.beginPath();
+      m.ellipse(f.u * S.mark.width, f.v * S.mark.height, 0.62 * f.s * M, 0.8 * f.s * M, -f.deg * Math.PI / 180, 0, 2 * Math.PI);
+      m.fill();
+    }
+    m.restore();
+    S.markVersion++;
+    if (S.view.type === 'photo') drawPhoto();
+    updateViewBar(); schedule(0);
+    S.faceNote = `Found ${faces.length} face${faces.length === 1 ? '' : 's'} and marked ${faces.length === 1 ? 'it' : 'them'} important (pink on the Photo tab) for extra detail. Use Erase marks to take a wrong one back.`;
+  }
+
   // Find the background: grow from the photo's edges over pixels that change gently and
   // stay close to the edge colors. Paint over the result to fix what it got wrong.
   function findBackground() {
@@ -2019,6 +2078,7 @@
       if (proj) await applyProject(proj);
       for (const k in keys) delete keys[k];
       schedule(0);
+      if (!proj && $('autoFace').checked) markFaces(true);
     };
     img.onerror = () => setStatus(fromUrl
       ? "Couldn't load that link. It must link straight to an image, and some sites don't let other pages use their pictures. Instead, right-click the picture → Copy image, then press Ctrl+V (Cmd+V on Mac) here, or save it and use Open photo."
@@ -2186,6 +2246,7 @@
     b.addEventListener('click', () => { S.tool = b.dataset.tool; canvas.style.cursor = 'crosshair'; if (S.img && S.view.type === 'photo') drawPhoto(); updateViewBar(); });
   }
   $('findBg').addEventListener('click', findBackground);
+  $('findFaces').addEventListener('click', () => markFaces(false));
   $('findBg2').addEventListener('click', findBackground);
   $('bgTol').addEventListener('change', () => { if (S.bgVersion) findBackground(); });
   $('clearBg').addEventListener('click', () => { if (!S.bg) return; S.bg.getContext('2d').clearRect(0, 0, S.bg.width, S.bg.height); S.bgVersion = 0; drawPhoto(); updateViewBar(); schedule(0); });

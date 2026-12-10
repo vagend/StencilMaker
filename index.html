@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stencil Maker</title>
-<link rel="stylesheet" href="style.css?v=20261215">
+<link rel="stylesheet" href="style.css?v=20261216">
 </head>
 <body>
 <header class="top">
@@ -32,6 +32,8 @@
       <div class="row adv"><label for="contrast">Contrast</label><input type="range" id="contrast" min="-100" max="100" value="0"><output></output></div>
       <div class="row"><label for="saturation">Color strength</label><input type="range" id="saturation" min="0" max="200" value="100"><output></output></div>
       <div class="row adv"><label for="smoothing">Smoothing</label><input type="range" id="smoothing" min="0" max="6" step="0.5" value="1.5"><output></output></div>
+      <div class="row"><label for="autoFace">Faces</label><input type="checkbox" id="autoFace" checked><span class="hint inline">extra detail on faces (found automatically)</span></div>
+      <div class="row"><label></label><button id="findFaces" class="btn small" disabled title="Find faces in the photo and mark them important">Find faces now</button></div>
       <div class="row"><button id="resetCrop" class="btn small">Reset photo position</button></div>
       <p class="hint adv">Smoothing keeps edges sharp and evens out flat areas. On the <b>Photo</b> tab, drag the photo to move it on your canvas and drag its corners (or scroll) to size it.</p>
     </details>
@@ -205,14 +207,14 @@
   </section>
 </main>
 <div id="optionsBox" class="modal" hidden><div class="modalin"><button id="optionsClose" class="btn small close">Close</button><b>Which looks best?</b><p class="hint"></p><div class="opts"></div></div></div>
-<script src="js/quantize.js?v=20261215"></script>
-<script src="js/filters.js?v=20261215"></script>
-<script src="js/stencil.js?v=20261215"></script>
-<script src="js/paints.js?v=20261215"></script>
-<script src="js/mypaints.js?v=20261215"></script>
-<script src="js/zones.js?v=20261215"></script>
-<script src="js/trace.js?v=20261215"></script>
-<script src="js/zip.js?v=20261215"></script>
-<script src="js/app.js?v=20261215"></script>
+<script src="js/quantize.js?v=20261216"></script>
+<script src="js/filters.js?v=20261216"></script>
+<script src="js/stencil.js?v=20261216"></script>
+<script src="js/paints.js?v=20261216"></script>
+<script src="js/mypaints.js?v=20261216"></script>
+<script src="js/zones.js?v=20261216"></script>
+<script src="js/trace.js?v=20261216"></script>
+<script src="js/zip.js?v=20261216"></script>
+<script src="js/app.js?v=20261216"></script>
 </body>
 </html>
