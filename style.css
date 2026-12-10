@@ -99,3 +99,5 @@ input[type=color] { padding: 0; width: 40px; height: 26px; }
 .shoplist { margin-top: 10px; font-size: 13px; }
 .shop { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; margin: 4px 0; }
 .shop .sw { width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--line); flex: none; align-self: center; }
+
+.shop.buy .sw { outline: 2px dashed #c60; outline-offset: 1px; }

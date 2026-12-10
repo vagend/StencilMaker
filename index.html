@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stencil Maker</title>
-<link rel="stylesheet" href="style.css?v=20261214">
+<link rel="stylesheet" href="style.css?v=20261215">
 </head>
 <body>
 <header class="top">
@@ -84,7 +84,16 @@
           <option value="montana">Montana GOLD (193 colors)</option>
           <option value="rustoleum">Rust-Oleum 2X, any finish (hardware stores)</option>
           <option value="rustoleum-nogloss">Rust-Oleum 2X, matte / flat / satin only</option>
-          <option value="mine">My paints on hand</option>
+          <option value="mine">My paints on hand (only)</option>
+          <option value="mine+montana">My paints first, buy the rest: Montana GOLD</option>
+          <option value="mine+rustoleum">My paints first, buy the rest: Rust-Oleum 2X</option>
+          <option value="mine+rustoleum-nogloss">My paints first, buy the rest: Rust-Oleum 2X matte/satin</option>
+        </select></div>
+      <div class="row" id="preferRow" hidden><label for="minePrefer">Use my paints</label>
+        <select id="minePrefer">
+          <option value="4">Only when they're a close match</option>
+          <option value="8" selected>When they're reasonably close</option>
+          <option value="15">Whenever possible (buy less)</option>
         </select></div>
       <div class="row"><label></label><a class="btn small" href="paints.html" target="_blank" id="myPaintsLink" title="Scan your cans with your phone, or search and add them">My paints…</a><span class="hint inline" id="myPaintsCount"></span></div>
       <div class="row"><label for="baseCoat">Base coat</label>
@@ -172,14 +181,14 @@
     </div>
   </section>
 </main>
-<script src="js/quantize.js?v=20261214"></script>
-<script src="js/filters.js?v=20261214"></script>
-<script src="js/stencil.js?v=20261214"></script>
-<script src="js/paints.js?v=20261214"></script>
-<script src="js/mypaints.js?v=20261214"></script>
-<script src="js/zones.js?v=20261214"></script>
-<script src="js/trace.js?v=20261214"></script>
-<script src="js/zip.js?v=20261214"></script>
-<script src="js/app.js?v=20261214"></script>
+<script src="js/quantize.js?v=20261215"></script>
+<script src="js/filters.js?v=20261215"></script>
+<script src="js/stencil.js?v=20261215"></script>
+<script src="js/paints.js?v=20261215"></script>
+<script src="js/mypaints.js?v=20261215"></script>
+<script src="js/zones.js?v=20261215"></script>
+<script src="js/trace.js?v=20261215"></script>
+<script src="js/zip.js?v=20261215"></script>
+<script src="js/app.js?v=20261215"></script>
 </body>
 </html>

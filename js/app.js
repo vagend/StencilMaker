@@ -50,7 +50,7 @@
       zones: $('sprayZones').value === 'on', maxCans: $('maxCans').value,
       layerMode: $('layerMode').value,
       canvasColor: $('canvasColor').value,
-      brand: $('brand').value,
+      brand: $('brand').value, minePrefer: +$('minePrefer').value,
       baseCoat: $('baseCoat').value,
       minDetail: +$('minDetail').value, bridgeWidth: +$('bridgeWidth').value,
       bridgeMode: $('bridgeMode').value, extraBridges: $('extraBridges').checked, touchUp: +$('touchUp').value,
@@ -326,13 +326,18 @@
 
   // ---------- real paint brands ----------
   // Locks every paint to the nearest color a brand actually sells (Paints in paints.js).
-  function brandColors(key) {
+  const mineKey = key => /^mine/.test(key || '');
+  function brandColors(key, prefer = 8) {
     if (!key || key === 'none') return null;
-    if (key === 'mine') {
-      const mine = MyPaints.load();
-      if (!mine.length) return null;
-      return { label: 'My paints', can: 'can', m2PerCan: 1.5, mine: true,
-        list: mine.map(e => ({ code: e.code, name: e.name, hex: e.hex, finish: e.finish, lab: Quant.rgbToLab(rgbOf(e.hex)), have: e.n || 1 })) };
+    if (mineKey(key)) {
+      const mine = MyPaints.load().map(e => ({ code: e.code, name: e.name, hex: e.hex, finish: e.finish, lab: Quant.rgbToLab(rgbOf(e.hex)), have: e.n || 1 }));
+      // "mine+montana": your own cans first, then a brand's cans to buy for what yours can't match.
+      const buy = key.includes('+') ? brandColors(key.split('+')[1]) : null;
+      if (!mine.length) return buy;
+      if (!buy) return { label: 'My paints', can: 'can', m2PerCan: 1.5, mine: true, list: mine };
+      const owned = new Set(mine.map(e => e.code + '|' + e.name));
+      return { label: `My paints + ${buy.label}`, can: buy.can, m2PerCan: buy.m2PerCan, mine: true, mixed: true, prefer,
+        list: mine.concat(buy.list.filter(e => !owned.has(e.code + '|' + e.name)).map(e => ({ ...e, buy: true }))) };
     }
     const b = Paints[key.split('-')[0]], noGloss = key.endsWith('-nogloss');
     if (!b.lab) b.lab = b.colors.map(e => Quant.rgbToLab(rgbOf(e[2])));
@@ -345,7 +350,9 @@
   function nearestBrand(br, rgb, n = 6) {
     // A can that loses the color's strength (turns a muted teal gray) counts as a bit farther.
     const L = Quant.rgbToLab(rgb), C = Math.hypot(L[1], L[2]);
-    return br.list.map(e => ({ e, d: Math.hypot((L[0] - e.lab[0]) * 1.2, L[1] - e.lab[1], L[2] - e.lab[2]) + 0.5 * Math.max(0, C - Math.hypot(e.lab[1], e.lab[2])) }))
+    // With "my paints first", a can you'd have to buy counts as farther, so one you own wins
+    // whenever it's nearly as close (br.prefer ΔE).
+    return br.list.map(e => { const t = Math.hypot((L[0] - e.lab[0]) * 1.2, L[1] - e.lab[1], L[2] - e.lab[2]) + 0.5 * Math.max(0, C - Math.hypot(e.lab[1], e.lab[2])); return { e, t, d: t + (e.buy ? br.prefer : 0) }; })
       .sort((a, b) => a.d - b.d).slice(0, n);
   }
   // Pick a brand color for each target in order; a later target avoids colors already taken
@@ -355,7 +362,7 @@
     const used = new Set();
     return targets.map(rgb => {
       const near = nearestBrand(br, rgb);
-      if (near[0].d > 20) farPaints++;
+      if (near[0].t > 20) farPaints++;
       const free = near.find(x => !used.has(x.e.code + x.e.name));
       const pick = free && free.d <= near[0].d + 10 ? free : near[0];
       used.add(pick.e.code + pick.e.name);
@@ -364,7 +371,7 @@
   }
   // Without spray zones: each stencil's paint (unless you set your own).
   function brandPalette(c) {
-    const br = brandColors(c.brand), list = S.palette.filter(p => !p.userHex);
+    const br = brandColors(c.brand, c.minePrefer), list = S.palette.filter(p => !p.userHex);
     if (!br) { for (const p of list) { p.rgb = p.origRgb.slice(); p.hex = hex(p.origRgb); p.brand = null; } return; }
     const picks = assignBrand(br, list.map(p => p.origRgb));
     list.forEach((p, i) => { p.brand = picks[i]; p.hex = picks[i].hex; p.rgb = rgbOf(p.hex); });
@@ -373,7 +380,7 @@
   // buy), and drop a stencil's extra zone when it got the same paint as the stencil's main one
   // (no mask needed for it).
   function brandZones(z, c, pal) {
-    const br = brandColors(c.brand);
+    const br = brandColors(c.brand, c.minePrefer);
     if (!br) return z;
     const order = [];
     for (const p of pal) { const zb = z.byId[p.id]; if (zb) zb.list.forEach((k, j) => order.push({ k, main: j === 0 })); }
@@ -402,7 +409,7 @@
   }
   // What to buy: each paint, roughly how many cans, and where it's used.
   function shoppingList(c) {
-    const br = brandColors(c.brand), m2 = px => px / (G.ppm * G.ppm) / 1e6, items = new Map();
+    const br = brandColors(c.brand, c.minePrefer), m2 = px => px / (G.ppm * G.ppm) / 1e6, items = new Map();
     const add = (cn, px, coats, use) => {
       const b = cn.brand && !cn.custom ? cn.brand : null, k = b ? brandName(b) : cn.hex;
       let it = items.get(k);
@@ -724,7 +731,7 @@
       farPaints = 0;
       brandPalette(c);
       if (c.zones) farPaints = 0; // with zones the cans are what's sprayed, counted below
-      const kZones = JSON.stringify([kClean, c.zones, c.maxCans, c.brand, c.brand === 'mine' ? MyPaints.encode() : 0, S.palette.map(p => [p.id, p.skip, p.base, p.pinned && p.origRgb])]);
+      const kZones = JSON.stringify([kClean, c.zones, c.maxCans, c.brand, mineKey(c.brand) ? [MyPaints.encode(), c.minePrefer] : 0, S.palette.map(p => [p.id, p.skip, p.base, p.pinned && p.origRgb])]);
       if (kZones !== keys.zones) { Z = c.zones ? brandZones(sprayZones(c, solid, S.palette), c, S.palette) : null; keys.zones = kZones; keys.far = farPaints; }
       else if (c.zones) farPaints += keys.far || 0;
       if (Z) applyCanOverrides(Z);
@@ -745,7 +752,7 @@
       const tot = forcedCounts ? forcedCounts.reduce((a, b) => a + b, 0) : 0;
       const wide = S.pins.map((p, i) => p.slot >= 0 && !p.areaUsed && forcedCounts && forcedCounts[quant.K0 + p.slot] > 0.04 * tot ? i + 1 : 0).filter(Boolean);
       let warn = '';
-      if (c.brand === 'mine' && !MyPaints.load().length) warn += ' · My paints is empty: click “My paints…” to scan or add your cans';
+      if (mineKey(c.brand) && !MyPaints.load().length) warn += ` · My paints is empty: click “My paints…” to scan or add your cans${c.brand === 'mine' ? '' : ' (using only cans to buy for now)'}`;
       else if (c.brand === 'mine' && farPaints) warn += ` · ${farPaints} paint${farPaints === 1 ? ' has' : 's have'} no close match in your cans`;
       const leftMM = touchLeft / (G.ppm * G.ppm * Math.max(0.5, c.bridgeWidth));
       if (leftMM > 50) warn += ` · about ${Math.round(leftMM / 25.4)} in of bridge lines stay unpainted: another touch-up fills more`;
@@ -1233,6 +1240,7 @@
       assist: 'For reusable stencils. Red pieces would fall out. Fix them on each Stencil tab.',
     }[c.bridgeMode];
     $('cansRow').hidden = !c.zones;
+    $('preferRow').hidden = !/^mine\+/.test(c.brand);
     $('zoneHint').textContent = c.zones
       ? (Z ? `${Z.cans.filter(cn => cn.letter).length} paint cans. ` : '') + 'A stencil can be sprayed in more than one color: hair, skin and background often have the same brightness but different colors. Spray the main color through the whole stencil, then lay a simple cut mask over it for each other color.'
       : 'Each stencil is sprayed in one color.';
@@ -1299,13 +1307,25 @@
     opt.textContent = `My paints on hand (${n})`;
     $('myPaintsCount').textContent = n ? `${n} color${n === 1 ? '' : 's'} on hand` : 'scan or add the cans you have';
   }
+  // One shopping-list line: what you have and what to buy.
+  function shopLine(it, br) {
+    const have = it.brand && it.brand.have || 0;
+    if (br && br.mine && !(it.brand && it.brand.buy)) return `${it.name} <span class="hint inline">(${have} on hand${it.cans > have ? `, need about ${it.cans}: buy ${it.cans - have} more` : ''})</span>`;
+    return `${br && br.mixed ? '<b>Buy</b> ' : ''}${it.cans} × ${it.name}`;
+  }
+  const shopSummary = sl => {
+    if (!sl.br || !sl.br.mixed) return '';
+    const own = sl.items.filter(it => !(it.brand && it.brand.buy)).length, buy = sl.items.length - own;
+    return `<p class="hint">${own} of your paints used · ${buy} to buy</p>`;
+  };
   function renderShop() {
     renderMyPaints();
     const box = $('shopList');
     if (!layers.length) { box.innerHTML = ''; return; }
     const sl = shoppingList(ctl());
     box.innerHTML = `<b>Shopping list${sl.br ? `: ${sl.br.label}` : ''}</b>` +
-      sl.items.map(it => `<div class="shop"><span class="sw" style="background:${it.hex}"></span><span>${sl.br && sl.br.mine ? `${it.name} <span class="hint inline">(${it.brand && it.brand.have || 0} on hand${it.cans > (it.brand && it.brand.have || 0) ? `, need about ${it.cans}` : ''})</span>` : `${it.cans} × ${it.name}`}</span><span class="hint inline">${it.use.join(', ')}</span></div>`).join('') +
+      shopSummary(sl) +
+      sl.items.map(it => `<div class="shop${it.brand && it.brand.buy ? ' buy' : ''}"><span class="sw" style="background:${it.hex}"></span><span>${shopLine(it, sl.br)}</span><span class="hint inline">${it.use.join(', ')}</span></div>`).join('') +
       `<p class="hint">${sl.br ? `${sl.br.can}s; counts are rough estimates. Screen colors are the maker's own values: check real cans or a color chart before buying.` : 'Pick a paint brand to lock the colors to real cans and get their names.'}</p>`;
   }
   function renderLayerList() {
@@ -1622,7 +1642,9 @@
   function shopText(c) {
     const sl = shoppingList(c);
     return [`SHOPPING LIST${sl.br ? ` (${sl.br.label}, ${sl.br.can}s)` : ''} - can counts are rough estimates:`,
-      ...sl.items.map(it => `  [ ] ${it.cans} x ${it.name}${it.brand ? ` (${it.hex})` : ''}   for ${it.use.join(', ')}`),
+      ...sl.items.map(it => { const have = sl.br && sl.br.mine && it.brand && !it.brand.buy ? it.brand.have || 0 : 0;
+        return have ? `  [x] ${it.name} (${it.hex}): on hand ${have}${it.cans > have ? `, buy ${it.cans - have} more` : ''}   for ${it.use.join(', ')}`
+          : `  [ ] ${sl.br && sl.br.mixed ? 'BUY ' : ''}${it.cans} x ${it.name}${it.brand ? ` (${it.hex})` : ''}   for ${it.use.join(', ')}`; }),
       sl.br ? '  Screen colors are the maker\'s own values; check real cans or a color chart before buying.' : '  Pick a paint brand in the app to get real can names.'];
   }
   function guideText(c) {
@@ -1976,12 +1998,12 @@
     if (!m) return;
     const n = MyPaints.merge(decodeURIComponent(m[1]));
     history.replaceState(null, '', location.pathname);
-    $('brand').value = 'mine';
+    if (!mineKey($('brand').value)) $('brand').value = 'mine';
     renderMyPaints();
     setStatus(`Added ${n} new paint${n === 1 ? '' : 's'} to My paints (${MyPaints.load().length} on hand). Paint brand is set to My paints.`);
   }
   // The My paints page (another tab) changed the list.
-  const paintsChanged = () => { renderMyPaints(); if (S.img && ctl().brand === 'mine') schedule(0); };
+  const paintsChanged = () => { renderMyPaints(); if (S.img && mineKey(ctl().brand)) schedule(0); };
   window.addEventListener('storage', e => { if (!e.key || e.key === 'stencilmaker.mypaints') paintsChanged(); });
   window.addEventListener('hashchange', () => { importPaintsLink(); paintsChanged(); });
   updateSideInfo();
