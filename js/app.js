@@ -65,15 +65,27 @@
     const wMM = Math.max(20, toMM(c.width, c.units)), hMM = wMM * (+c.cropShape);
     const ppm = clamp(2000 / Math.max(wMM, hMM), 1.5, 8); // working pixels per mm
     const W = Math.max(16, Math.round(wMM * ppm)), H = Math.max(16, Math.round(hMM * ppm));
-    const marginMM = Math.max(5, toMM(c.margin, c.units)), mp = Math.round(marginMM * ppm);
     // Each layer is one big stencil (picture + border all round). If it's bigger than the
     // mat, it is cut into equal pieces that butt edge to edge and tape together.
-    const mat = MATS[c.mat], sheetW = wMM + 2 * marginMM, sheetH = hMM + 2 * marginMM;
-    let best = null;
-    for (const [mw, mh] of [[mat.w, mat.h], [mat.h, mat.w]]) {
-      const cols = Math.ceil(sheetW / mw - 1e-9), rows = Math.ceil(sheetH / mh - 1e-9);
-      if (!best || cols * rows < best.cols * best.rows) best = { cols, rows };
+    const mat = MATS[c.mat], wantMargin = Math.max(5, toMM(c.margin, c.units)), MIN_MARGIN = 6.35; // 1/4 in
+    const layout = m => {
+      let b = null;
+      for (const [mw, mh] of [[mat.w, mat.h], [mat.h, mat.w]]) {
+        const cols = Math.ceil((wMM + 2 * m) / mw - 1e-9), rows = Math.ceil((hMM + 2 * m) / mh - 1e-9);
+        if (!b || cols * rows < b.cols * b.rows) b = { cols, rows, mw, mh };
+      }
+      return b;
+    };
+    let best = layout(wantMargin), marginMM = wantMargin, marginShrunk = 0;
+    // When only the border makes it spill onto another piece, a thinner border is better
+    // than cutting the stencil in two.
+    const thin = layout(Math.min(wantMargin, MIN_MARGIN));
+    if (thin.cols * thin.rows < best.cols * best.rows) {
+      best = thin;
+      marginMM = Math.max(Math.min(wantMargin, MIN_MARGIN), Math.min(wantMargin, (best.cols * best.mw - wMM) / 2, (best.rows * best.mh - hMM) / 2) - 0.5);
+      marginShrunk = wantMargin;
     }
+    const mp = Math.round(marginMM * ppm), sheetW = wMM + 2 * marginMM, sheetH = hMM + 2 * marginMM;
     const badMargin = false;
     const SWt = W + 2 * mp, SHt = H + 2 * mp, tiles = [];
     for (let r = 0; r < best.rows; r++) {
@@ -88,7 +100,7 @@
     const joinX = [], joinY = [];
     for (let k = 1; k < best.cols; k++) joinX.push(Math.round(k * SWt / best.cols));
     for (let r = 1; r < best.rows; r++) joinY.push(Math.round(r * SHt / best.rows));
-    return { joinX, joinY, wMM, hMM, ppm, W, H, marginMM, mp, SWt, SHt, cols: best.cols, rows: best.rows, tiles, badMargin, mat,
+    return { joinX, joinY, wMM, hMM, ppm, W, H, marginMM, mp, SWt, SHt, cols: best.cols, rows: best.rows, tiles, badMargin, mat, marginShrunk,
       pieceW: sheetW / best.cols, pieceH: sheetH / best.rows };
   }
 
@@ -1227,9 +1239,30 @@
     if (!G) { $('tileInfo').textContent = ''; return; }
     const full = `${fmtLen(G.wMM + 2 * G.marginMM, c.units)} × ${fmtLen(G.hMM + 2 * G.marginMM, c.units)}`;
     let t = `Each stencil: ${full} (picture + border). `;
+    if (G.marginShrunk) t += `Border made thinner (${fmtLen(G.marginMM, c.units)} instead of ${fmtLen(G.marginShrunk, c.units)}) so it fits without an extra piece. `;
     if (G.tiles.length === 1) t += `Fits one ${G.mat.name}.`;
-    else t += `Cut on a ${G.mat.name} in ${G.cols} × ${G.rows} = ${G.tiles.length} pieces of about ${fmtLen(G.pieceW, c.units)} × ${fmtLen(G.pieceH, c.units)} that butt together (blue dashed lines).`;
+    else {
+      const one = oneMatSize(c);
+      t += `Cut on a ${G.mat.name} in ${G.cols} × ${G.rows} = ${G.tiles.length} pieces of about ${fmtLen(G.pieceW, c.units)} × ${fmtLen(G.pieceH, c.units)} that butt together (blue dashed lines). The Cricut cuts at most ${fmtLen(G.mat.w, c.units)} × ${fmtLen(G.mat.h, c.units)} on this mat`;
+      t += one ? `: a picture up to ${fmtLen(one.w, c.units)} × ${fmtLen(one.h, c.units)} fits in one piece.` : '.';
+    }
     $('tileInfo').textContent = t;
+    $('fitMat').hidden = G.tiles.length === 1 || !oneMatSize(c);
+  }
+
+  // Largest picture with this shape that fits one mat with a 1/4 in border (mm), or null.
+  function oneMatSize(c) {
+    const mat = MATS[c.mat], r = +c.cropShape, m = 6.35;
+    if (c.mat === 'roll') return null;
+    let best = null;
+    for (const [mw, mh] of [[mat.w, mat.h], [mat.h, mat.w]]) {
+      const w = Math.min(mw - 2 * m, (mh - 2 * m) / r) - 0.5;
+      if (w > 0 && (!best || w > best.w)) best = { w, h: w * r };
+    }
+    if (!best) return null;
+    // round down to a quarter inch (or half cm), keeping the shape
+    const step = c.units === 'cm' ? 5 : 6.35, w = Math.floor(best.w / step) * step;
+    return w > 0 ? { w, h: w * r } : null;
   }
 
   function renderPins() {
@@ -1892,6 +1925,14 @@
     if (S.view.type === 'photo') drawPhoto();
   }
   for (const id of ['width', 'height']) $(id).addEventListener('change', () => { $('preset').value = ''; refitCrop(); schedule(0); });
+  $('fitMat').addEventListener('click', () => {
+    const c = ctl(), one = oneMatSize(c);
+    if (!one) return;
+    const w = one.w, h = one.h;
+    const toU = mm => +(c.units === 'cm' ? mm / 10 : mm / 25.4).toFixed(2);
+    $('width').value = toU(w); $('height').value = toU(h); $('preset').value = '';
+    refitCrop(); updateSideInfo(); schedule(0);
+  });
   $('preset').addEventListener('change', e => {
     const v = e.target.value, u = ctl().units, f = u === 'cm' ? 2.54 : 1;
     if (!v) return;
