@@ -14,6 +14,8 @@ leaves your computer (no uploads, no account).
    - **Move / size photo**: the white box is your canvas. Drag the photo to move it; drag a yellow corner, scroll, or use the **Size** slider to make it bigger or smaller. **Fit whole photo** shrinks it so all of it is on the canvas; **Fill canvas** covers the canvas edge to edge. Canvas the photo doesn't cover stays bare (no paint).
    - **Mark important**: paint over what matters most (a face, hands, the guitar). Those areas get priority for colors and keep more detail. **Erase marks** undoes painting.
    - **Zoom**: scroll (or the − / + buttons) to zoom in on the photo, so you can pick colors and paint areas precisely. Right-drag, middle-drag or Space+drag moves around; **Whole view** zooms back out. In Move / size, scrolling sizes the photo instead (Ctrl/Cmd+scroll zooms).
+   - **Background**: paint the background (or click **Find it for me** / **Flatten background**, which grows it from the photo's edges). It becomes one flat color (bare canvas / base coat, or the darkest paint, set under Layers → Background) and stops using up layers.
+   - **Faces** are found automatically when you open a photo (pico.js face finder, MIT, runs in your browser) and marked important for extra detail. Turn it off under Photo → Faces, or use **Find faces now**.
    - **Pick must-have color**: click a color that must get its own stencil. It is added on top of the normal layers; none are given up for it.
    - **Color area**: paint where a must-have color may be used (say, red only on the stage lights). Outside that area the photo keeps its normal layers. **Use everywhere** removes the area. Each must-have color can have its own area.
 5. **Style**: *Realistic* splits the picture into light-to-shadow layers, each painted in the photo's own color at that brightness. This looks most like the photo. *Photo colors* gives a bolder pop-art look.
@@ -77,6 +79,14 @@ leaves your computer (no uploads, no account).
    The app also remembers your last project in this browser: **Continue where you left off**.
 12. **Export all stencils (ZIP)**: one SVG per stencil sheet, a `paint-guide.txt` with the
    paint order, and a `preview.png`.
+
+## Making it easier
+- **Simple / All settings** (top of the left panel): Simple shows only the settings most photos need.
+- **My settings**: save the current settings under a name; tick "start new photos with these" to use them for every new photo.
+- **Show me 3 options**: the picture with one layer less, as now, and one more, side by side with stencil and paint counts. Click the one you like.
+- **Print test sheet**: a letter-size page with the painted result, every stencil and the paints, to check before cutting.
+- **Weeding check** (on a stencil tab): pink = vinyl strips thinner than the smallest detail (can tear), blue = holes that thin or tiny (fiddly to weed). **Hard-to-weed bits → Clean them up** (Cutting) removes most of them.
+- **Cost**: the shopping list shows a rough total for cans to buy and vinyl (prices under All settings).
 
 ## Cutting on a Cricut
 
