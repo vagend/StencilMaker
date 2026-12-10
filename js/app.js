@@ -5,6 +5,20 @@
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const IN = 25.4;
   // Usable cut area of Cricut Maker / Explore mats (a bit smaller than the mat itself).
+  // Saved settings (this browser only).
+  const Presets = (() => {
+    const K = 'stencilmaker.presets', D = 'stencilmaker.presetDefault';
+    const get = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
+    const put = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+    return {
+      all: () => get(K, {}),
+      save(n, st) { const a = get(K, {}); a[n] = st; put(K, a); },
+      drop(n) { const a = get(K, {}); delete a[n]; put(K, a); if (get(D, '') === n) put(D, ''); },
+      defName: () => get(D, ''),
+      setDef: n => put(D, n),
+      def() { const n = get(D, ''); return n ? get(K, {})[n] || null : null; },
+    };
+  })();
   const MATS = {
     '12x12': { w: 11.5 * IN, h: 11.5 * IN, name: '12 × 12 in mat' },
     '12x24': { w: 11.5 * IN, h: 23.5 * IN, name: '12 × 24 in mat' },
@@ -407,6 +421,26 @@
     for (const p of pal) for (const k of (byId[p.id] || { list: [] }).list) if (!cans[k].letter) cans[k].letter = String.fromCharCode(65 + n++);
     return { cans, byId };
   }
+  // Rough cost: cans still to buy, and vinyl for every stencil piece.
+  const TYPICAL_CAN = { montana: 9.5, rustoleum: 7 }; // US store prices, roughly
+  function costOf(c) {
+    const key = (c.brand || '').split('+').pop().split('-')[0];
+    const can = $('canPrice').value !== '' ? +$('canPrice').value : TYPICAL_CAN[key] || 8;
+    const vinyl = +$('vinylPrice').value || 0;
+    const cuts = layers.reduce((n, ly) => n + 1 + (ly.masks || []).length, 0) + (baseLayer ? (baseLayer.masks || []).length : 0) + touchups.length;
+    const perPiece = c.mat === '12x12' ? 0.5 : c.mat === 'roll' ? Math.max(0.25, G.pieceH / (24 * IN)) : 1;
+    return { can, vinyl, cuts, sheets: Math.ceil(cuts * G.tiles.length * perPiece * 10) / 10 };
+  }
+  const money = v => '$' + v.toFixed(2);
+  function costText(sl) {
+    const k = sl.cost, buy = sl.items.reduce((n, it) => {
+      const have = sl.br && sl.br.mine && it.brand && !it.brand.buy ? it.brand.have || 0 : 0;
+      return n + Math.max(0, it.cans - have);
+    }, 0);
+    const paint = buy * k.can, vinyl = k.sheets * k.vinyl;
+    return { buy, paint, vinyl, total: paint + vinyl,
+      line: `About ${money(paint + vinyl)}: ${buy} can${buy === 1 ? '' : 's'} to buy × ${money(k.can)} = ${money(paint)}, vinyl ${k.sheets} sheet${k.sheets === 1 ? '' : 's'} (${k.cuts} stencil${k.cuts === 1 ? '' : 's'} × ${G.tiles.length} piece${G.tiles.length === 1 ? '' : 's'}) = ${money(vinyl)}` };
+  }
   // What to buy: each paint, roughly how many cans, and where it's used.
   function shoppingList(c) {
     const br = brandColors(c.brand, c.minePrefer), m2 = px => px / (G.ppm * G.ppm) / 1e6, items = new Map();
@@ -430,7 +464,7 @@
     }
     for (const tu of touchups) add(tu.can, 0, 1, `touch-up ${tu.index + 1}`);
     const per = br ? br.m2PerCan : 1.5;
-    return { br, items: [...items.values()].map(it => ({ ...it, cans: Math.max(1, Math.ceil(it.area / per)) })) };
+    return { br, items: [...items.values()].map(it => ({ ...it, cans: Math.max(1, Math.ceil(it.area / per)) })), cost: costOf(c) };
   }
 
   // ---------- spray zones ----------
@@ -1324,7 +1358,7 @@
     if (!layers.length) { box.innerHTML = ''; return; }
     const sl = shoppingList(ctl());
     box.innerHTML = `<b>Shopping list${sl.br ? `: ${sl.br.label}` : ''}</b>` +
-      shopSummary(sl) +
+      shopSummary(sl) + `<p class="shoptotal" title="Change the prices under All settings">${costText(sl).line}</p>` +
       sl.items.map(it => `<div class="shop${it.brand && it.brand.buy ? ' buy' : ''}"><span class="sw" style="background:${it.hex}"></span><span>${shopLine(it, sl.br)}</span><span class="hint inline">${it.use.join(', ')}</span></div>`).join('') +
       `<p class="hint">${sl.br ? `${sl.br.can}s; counts are rough estimates. Screen colors are the maker's own values: check real cans or a color chart before buying.` : 'Pick a paint brand to lock the colors to real cans and get their names.'}</p>`;
   }
@@ -1645,7 +1679,8 @@
       ...sl.items.map(it => { const have = sl.br && sl.br.mine && it.brand && !it.brand.buy ? it.brand.have || 0 : 0;
         return have ? `  [x] ${it.name} (${it.hex}): on hand ${have}${it.cans > have ? `, buy ${it.cans - have} more` : ''}   for ${it.use.join(', ')}`
           : `  [ ] ${sl.br && sl.br.mixed ? 'BUY ' : ''}${it.cans} x ${it.name}${it.brand ? ` (${it.hex})` : ''}   for ${it.use.join(', ')}`; }),
-      sl.br ? '  Screen colors are the maker\'s own values; check real cans or a color chart before buying.' : '  Pick a paint brand in the app to get real can names.'];
+      sl.br ? '  Screen colors are the maker\'s own values; check real cans or a color chart before buying.' : '  Pick a paint brand in the app to get real can names.',
+      `  ${costText(sl).line}`];
   }
   function guideText(c) {
     const sw = G.wMM + 2 * G.marginMM, sh = G.hMM + 2 * G.marginMM;
@@ -1740,6 +1775,7 @@
       S.mark = document.createElement('canvas');
       S.mark.width = Math.round(img.naturalWidth * sc); S.mark.height = Math.round(img.naturalHeight * sc);
       S.markVersion = 0; S.tool = 'crop';
+      if (!proj) { const d = Presets.def(); if (d) applySettings(d); }
       S.crop = shapeCrop(+ctl().cropShape);
       if (proj) await applyProject(proj);
       for (const k in keys) delete keys[k];
@@ -1767,7 +1803,7 @@
   // ---------- save / open projects ----------
   // A project file (.stencil) holds the photo, every setting, the photo's place on the canvas,
   // must-have colors, important-area marks, and your paint colors, skips, order and fixes.
-  const panelFields = () => [...document.querySelectorAll('#panel input[id], #panel select[id]')].filter(el => !el.closest('#layerList'));
+  const panelFields = () => [...document.querySelectorAll('#panel input[id], #panel select[id]')].filter(el => !el.closest('#layerList') && !el.closest('.modebar'));
   const blobOf = cv => new Promise(r => cv.toBlob(r, 'image/png'));
   const dataUrlOf = blob => new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(blob); });
   async function photoBlob() {
@@ -1976,7 +2012,8 @@
   });
 
   for (const el of document.querySelectorAll('#panel input, #panel select')) {
-    if (el.closest('#layerList')) continue;
+    if (el.closest('#layerList') || el.closest('.modebar')) continue;
+    if (el.id === 'canPrice' || el.id === 'vinylPrice') { el.addEventListener('input', () => renderShop()); continue; }
     if (el.id === 'canvasColor') {
       el.addEventListener('input', () => { if (!S.img) return; if (S.view.type === 'preview') drawPreview(); else if (S.view.type === 'photo') drawPhoto(); });
       continue;
@@ -1992,6 +2029,44 @@
   });
   window.addEventListener('resize', () => { if (!S.img) return; if (S.view.type === 'steps') drawSteps(); else if (S.view.type === 'compare') drawCompare(); fitCanvas(); });
   window.StencilApp = { get dbg() { return { solid, prep, bins, quant, imp, outside, keys, touchups }; }, S, makeProject, openProject, get layers() { return layers; }, get G() { return G; }, loadFile, exportZip, sheetSVG, guideText, ctl };
+  // ---------- simple / all settings, saved settings ----------
+  function setMode(m) {
+    document.body.classList.toggle('simple', m === 'simple');
+    $('modeSimple').classList.toggle('on', m === 'simple'); $('modeAll').classList.toggle('on', m !== 'simple');
+    try { localStorage.setItem('stencilmaker.mode', m); } catch (e) {}
+  }
+  $('modeSimple').addEventListener('click', () => setMode('simple'));
+  $('modeAll').addEventListener('click', () => setMode('all'));
+  setMode((() => { try { return localStorage.getItem('stencilmaker.mode') || 'simple'; } catch (e) { return 'simple'; } })());
+  const escHtml = t => String(t).replace(/[&<>"]/g, ch => '&#' + ch.charCodeAt(0) + ';');
+  function renderPresets(sel) {
+    const all = Presets.all(), d = Presets.defName(), box = $('presetSel');
+    box.innerHTML = '<option value="">My settings…</option>' + Object.keys(all).sort().map(n => `<option value="${escHtml(n)}">${escHtml(n)}</option>`).join('');
+    box.value = sel && all[sel] ? sel : '';
+    $('presetDel').disabled = !box.value; $('presetDefWrap').hidden = !box.value; $('presetDef').checked = !!box.value && d === box.value;
+  }
+  $('presetSel').addEventListener('change', e => {
+    const name = e.target.value, st = Presets.all()[name];
+    renderPresets(name);
+    if (!st) return;
+    applySettings(st); refitCrop(); schedule(0);
+    setStatus(`Using your settings “${name}”.`);
+  });
+  $('presetSave').addEventListener('click', () => {
+    const name = (prompt('Name for these settings (e.g. "2×3 ft portrait"):', $('presetSel').value || '') || '').trim();
+    if (!name) return;
+    const st = {};
+    for (const el of panelFields()) st[el.id] = el.type === 'checkbox' ? el.checked : el.value;
+    Presets.save(name, st); renderPresets(name);
+    setStatus(`Saved your settings as “${name}”. Tick “start new photos with these” to use them for every new photo.`);
+  });
+  $('presetDel').addEventListener('click', () => {
+    const n = $('presetSel').value;
+    if (n && confirm(`Delete your saved settings “${n}”?`)) { Presets.drop(n); renderPresets(''); }
+  });
+  $('presetDef').addEventListener('change', e => { Presets.setDef(e.target.checked ? $('presetSel').value : ''); });
+  renderPresets('');
+
   // A "My paints" link from the phone (index.html#paints=…) adds those cans to this browser.
   function importPaintsLink() {
     const m = location.hash.match(/#paints=(.*)$/);

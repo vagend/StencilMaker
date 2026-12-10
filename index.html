@@ -18,14 +18,21 @@
 </header>
 <main>
   <aside id="panel">
+    <div class="modebar">
+      <span class="seg"><button id="modeSimple" class="btn small">Simple</button><button id="modeAll" class="btn small">All settings</button></span>
+      <span class="presets"><select id="presetSel" title="Your saved settings"><option value="">My settings…</option></select>
+        <button id="presetSave" class="btn small" title="Save the current settings under a name">Save</button>
+        <button id="presetDel" class="btn small" title="Delete the selected saved settings" disabled>Delete</button></span>
+      <label class="hint inline" id="presetDefWrap" hidden><input type="checkbox" id="presetDef"> start new photos with these</label>
+    </div>
     <details open>
       <summary>Photo</summary>
-      <div class="row"><label for="brightness">Brightness</label><input type="range" id="brightness" min="-100" max="100" value="0"><output></output></div>
-      <div class="row"><label for="contrast">Contrast</label><input type="range" id="contrast" min="-100" max="100" value="0"><output></output></div>
+      <div class="row adv"><label for="brightness">Brightness</label><input type="range" id="brightness" min="-100" max="100" value="0"><output></output></div>
+      <div class="row adv"><label for="contrast">Contrast</label><input type="range" id="contrast" min="-100" max="100" value="0"><output></output></div>
       <div class="row"><label for="saturation">Color strength</label><input type="range" id="saturation" min="0" max="200" value="100"><output></output></div>
-      <div class="row"><label for="smoothing">Smoothing</label><input type="range" id="smoothing" min="0" max="6" step="0.5" value="1.5"><output></output></div>
+      <div class="row adv"><label for="smoothing">Smoothing</label><input type="range" id="smoothing" min="0" max="6" step="0.5" value="1.5"><output></output></div>
       <div class="row"><button id="resetCrop" class="btn small">Reset photo position</button></div>
-      <p class="hint">Smoothing keeps edges sharp and evens out flat areas. On the <b>Photo</b> tab, drag the photo to move it on your canvas and drag its corners (or scroll) to size it.</p>
+      <p class="hint adv">Smoothing keeps edges sharp and evens out flat areas. On the <b>Photo</b> tab, drag the photo to move it on your canvas and drag its corners (or scroll) to size it.</p>
     </details>
 
     <details open>
@@ -44,9 +51,9 @@
           <option value="12x12">12 × 12 in</option>
           <option value="photo">Match the photo's shape</option>
         </select></div>
-      <p class="hint">Any size works. Anything bigger than your mat is cut in pieces that butt together. The ◆ notches in the border show where pieces join: line up the halves.</p>
+      <p class="hint adv">Any size works. Anything bigger than your mat is cut in pieces that butt together. The ◆ notches in the border show where pieces join: line up the halves.</p>
       <div class="row"><label for="mat">Cricut mat</label><select id="mat"><option value="12x12">12 × 12 in</option><option value="12x24" selected>12 × 24 in</option><option value="roll">Roll, no mat (Maker 3 / Explore 3)</option></select></div>
-      <div class="row"><label for="margin">Border</label><input type="number" id="margin" min="0.25" step="0.25" value="1"><span class="unit">in</span></div>
+      <div class="row adv"><label for="margin">Border</label><input type="number" id="margin" min="0.25" step="0.25" value="1"><span class="unit">in</span></div>
       <p class="hint" id="tileInfo"></p>
       <div class="row" id="fitMatRow"><button class="btn small" id="fitMat" hidden title="Shrink the picture to the biggest size that cuts in one piece">Fit one mat</button></div>
     </details>
@@ -59,25 +66,25 @@
           <option>2</option><option>3</option><option>4</option><option>5</option><option>6</option>
           <option>7</option><option>8</option><option>9</option><option>10</option>
         </select></div>
-      <div class="row" id="accuracyRow"><label for="accuracy">Color accuracy</label><input type="range" id="accuracy" min="1" max="5" value="3"><output></output></div>
+      <div class="row adv" id="accuracyRow"><label for="accuracy">Color accuracy</label><input type="range" id="accuracy" min="1" max="5" value="3"><output></output></div>
       <div class="row"><label for="colorStyle">Style</label>
         <select id="colorStyle">
           <option value="value" selected>Realistic: light → shadow</option>
           <option value="color">Photo colors (pop art)</option>
         </select></div>
-      <div class="row"><label for="sprayZones">Colors per stencil</label>
+      <div class="row adv"><label for="sprayZones">Colors per stencil</label>
         <select id="sprayZones"><option value="on" selected>Several (spray zones)</option><option value="off">One paint per stencil</option></select></div>
-      <div class="row" id="cansRow"><label for="maxCans">Paint cans</label>
+      <div class="row adv" id="cansRow"><label for="maxCans">Paint cans</label>
         <select id="maxCans"><option value="auto" selected>As many as needed</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option><option>11</option><option>12</option><option>13</option><option>14</option><option>15</option><option>16</option><option>17</option><option>18</option><option>19</option><option>20</option></select></div>
-      <p class="hint" id="zoneHint"></p>
+      <p class="hint adv" id="zoneHint"></p>
       <div class="row"><label>Must-have colors</label><div id="pins" class="pins"></div></div>
-      <p class="hint">On the <b>Photo</b> tab, use <b>Pick must-have color</b> on a color you want for sure (a green mic, red lights, eyes, a logo…). Each one is <b>added</b> as its own stencil; the photo keeps all its normal layers. Click <b>everywhere ✎</b> on a color to paint the region where it may be used (only needed in part of the picture). You can force several colors, each with its own region. Use <b>Mark important</b> to paint over the parts that matter most.</p>
-      <div class="row"><label for="layerMode">Layering</label>
+      <p class="hint adv">On the <b>Photo</b> tab, use <b>Pick must-have color</b> on a color you want for sure (a green mic, red lights, eyes, a logo…). Each one is <b>added</b> as its own stencil; the photo keeps all its normal layers. Click <b>everywhere ✎</b> on a color to paint the region where it may be used (only needed in part of the picture). You can force several colors, each with its own region. Use <b>Mark important</b> to paint over the parts that matter most.</p>
+      <div class="row adv"><label for="layerMode">Layering</label>
         <select id="layerMode">
           <option value="stacked">Stacked (overlapping)</option>
           <option value="exact">Separate (no overlap)</option>
         </select></div>
-      <p class="hint" id="modeHint"></p>
+      <p class="hint adv" id="modeHint"></p>
       <div class="row"><label for="brand">Paint brand</label>
         <select id="brand">
           <option value="none">Any color (exact photo colors)</option>
@@ -96,29 +103,31 @@
           <option value="15">Whenever possible (buy less)</option>
         </select></div>
       <div class="row"><label></label><a class="btn small" href="paints.html" target="_blank" id="myPaintsLink" title="Scan your cans with your phone, or search and add them">My paints…</a><span class="hint inline" id="myPaintsCount"></span></div>
-      <div class="row"><label for="baseCoat">Base coat</label>
+      <div class="row adv"><label for="canPrice">Price per can</label><input type="number" id="canPrice" min="0" step="0.25" value=""><span class="hint inline">$ (blank = typical)</span></div>
+      <div class="row adv"><label for="vinylPrice">Vinyl per sheet</label><input type="number" id="vinylPrice" min="0" step="0.25" value="1.5"><span class="hint inline">$ (12 × 24 in sheet)</span></div>
+      <div class="row adv"><label for="baseCoat">Base coat</label>
         <select id="baseCoat">
           <option value="auto">Paint the canvas one of the colors</option>
           <option value="none">None (bare canvas shows)</option>
         </select></div>
-      <div class="row"><label for="canvasColor">Canvas color</label><input type="color" id="canvasColor" value="#ffffff"></div>
-      <p class="hint">The <b>base coat</b> (marked B) is painted over the whole canvas first with a roller or spray, so that color needs no stencil: one less stencil to cut. The app picks the first color in the spray order (with Stacked layering) or the one that covers the most (Separate); click <b>base</b> on another color to use it instead. Spray the rest in the order below, lightest first. Click a swatch to set your actual paint color. Tick <b>skip</b> for a color that should stay bare canvas (like a white background).</p>
+      <div class="row adv"><label for="canvasColor">Canvas color</label><input type="color" id="canvasColor" value="#ffffff"></div>
+      <p class="hint adv">The <b>base coat</b> (marked B) is painted over the whole canvas first with a roller or spray, so that color needs no stencil: one less stencil to cut. The app picks the first color in the spray order (with Stacked layering) or the one that covers the most (Separate); click <b>base</b> on another color to use it instead. Spray the rest in the order below, lightest first. Click a swatch to set your actual paint color. Tick <b>skip</b> for a color that should stay bare canvas (like a white background).</p>
       <ol id="layerList"></ol>
       <div id="shopList" class="shoplist"></div>
     </details>
 
     <details open>
       <summary>Cutting</summary>
-      <div class="row"><label for="minDetail">Smallest detail</label><input type="range" id="minDetail" min="0.5" max="5" step="0.1" value="1.5"><output></output></div>
+      <div class="row adv"><label for="minDetail">Smallest detail</label><input type="range" id="minDetail" min="0.5" max="5" step="0.1" value="1.5"><output></output></div>
       <div class="row"><label for="bridgeMode">Loose pieces</label>
         <select id="bridgeMode">
           <option value="keep">Keep them: stencil vinyl + transfer tape</option>
           <option value="auto">Add bridges automatically</option>
           <option value="assist">Show me, I'll fix them</option>
         </select></div>
-      <p class="hint" id="bridgeHint"></p>
-      <div class="row" id="bridgeRow"><label for="bridgeWidth">Bridge width</label><input type="range" id="bridgeWidth" min="0.8" max="5" step="0.1" value="2"><output></output></div>
-      <div class="row" id="touchRow"><label for="touchUp">Bridge touch-up</label>
+      <p class="hint adv" id="bridgeHint"></p>
+      <div class="row adv" id="bridgeRow"><label for="bridgeWidth">Bridge width</label><input type="range" id="bridgeWidth" min="0.8" max="5" step="0.1" value="2"><output></output></div>
+      <div class="row adv" id="touchRow"><label for="touchUp">Bridge touch-up</label>
         <select id="touchUp">
           <option value="0">Off</option>
           <option value="1" selected>1 last stencil</option>
@@ -126,9 +135,9 @@
           <option value="3">3 last stencils</option>
           <option value="99">As many as needed (fills every line)</option>
         </select></div>
-      <p class="hint" id="touchHint">Bridges are routed where a later stencil paints over them. The lines still showing are filled by touch-up stencils sprayed last, each in one paint that's close to the lines it fills.</p>
-      <div class="row" id="extraRow"><label for="extraBridges">Extra bridges</label><input type="checkbox" id="extraBridges" checked><span class="hint inline">on bigger pieces, so they don't flap</span></div>
-      <div class="row"><label for="smoothCurves">Curve smoothing</label><input type="range" id="smoothCurves" min="0.5" max="3" step="0.25" value="1.25"><output></output></div>
+      <p class="hint adv" id="touchHint">Bridges are routed where a later stencil paints over them. The lines still showing are filled by touch-up stencils sprayed last, each in one paint that's close to the lines it fills.</p>
+      <div class="row adv" id="extraRow"><label for="extraBridges">Extra bridges</label><input type="checkbox" id="extraBridges" checked><span class="hint inline">on bigger pieces, so they don't flap</span></div>
+      <div class="row adv"><label for="smoothCurves">Curve smoothing</label><input type="range" id="smoothCurves" min="0.5" max="3" step="0.25" value="1.25"><output></output></div>
     </details>
   </aside>
 

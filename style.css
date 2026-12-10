@@ -101,3 +101,14 @@ input[type=color] { padding: 0; width: 40px; height: 26px; }
 .shop .sw { width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--line); flex: none; align-self: center; }
 
 .shop.buy .sw { outline: 2px dashed #c60; outline-offset: 1px; }
+
+.modebar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.modebar .seg { display: inline-flex; }
+.modebar .seg .btn { border-radius: 0; }
+.modebar .seg .btn:first-child { border-radius: 6px 0 0 6px; }
+.modebar .seg .btn:last-child { border-radius: 0 6px 6px 0; border-left: none; }
+.modebar .seg .btn.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.modebar .presets { display: inline-flex; gap: 4px; align-items: center; }
+.modebar .presets select { max-width: 130px; }
+body.simple .adv { display: none !important; }
+.shoptotal { font-weight: 600; margin: 6px 0; }
