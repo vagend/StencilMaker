@@ -112,3 +112,13 @@ input[type=color] { padding: 0; width: 40px; height: 26px; }
 .modebar .presets select { max-width: 130px; }
 body.simple .adv { display: none !important; }
 .shoptotal { font-weight: 600; margin: 6px 0; }
+
+.modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
+.modal[hidden] { display: none; }
+.modalin { background: var(--panel); border-radius: 10px; padding: 14px 16px; max-width: 1200px; width: 100%; max-height: 100%; overflow: auto; position: relative; }
+.modalin .close { position: absolute; right: 12px; top: 10px; }
+.opts { display: flex; gap: 12px; flex-wrap: wrap; }
+.opt { flex: 1 1 260px; border: 2px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); padding: 8px; cursor: pointer; font: inherit; text-align: center; }
+.opt:hover { border-color: var(--accent); }
+.opt.cur { border-color: var(--muted); }
+.opt canvas { width: 100%; height: auto; display: block; margin-bottom: 6px; image-rendering: auto; }

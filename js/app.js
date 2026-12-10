@@ -780,7 +780,7 @@
       layers = buildLayers(c);
       baseLayer = buildBaseLayer(c);
       touchups = buildTouchups(c);
-      $('exportZip').disabled = $('printSheet').disabled = layers.length === 0; $('saveProject').disabled = false;
+      $('exportZip').disabled = $('printSheet').disabled = $('showOptions').disabled = layers.length === 0; $('saveProject').disabled = false;
       render();
       const loose = layers.reduce((n, l) => n + l.loose, 0);
       const sheets = G.tiles.length;
@@ -1170,6 +1170,54 @@
     }
     return alt;
   }
+  // ---------- show me 3 options ----------
+  // The painted result with k photo layers (everything else as set now), plus its counts.
+  function optionFor(c0, k) {
+    const c = { ...c0, nColors: String(k) };
+    const sv = { quant, at: S.autoTrace, am: areaMasks, fc: forcedCounts, far: farPaints };
+    try {
+      quant = chooseColors(c, pinColors());
+      const a = assignPixels(quant);
+      const pal = a.q.colors.map((rgb, id) => ({ id, rgb, origRgb: rgb, hex: hex(rgb), L: quant.lightness[id], pinned: quant.pinned[id], skip: false })).sort((x, y) => y.L - x.L);
+      const sol = cleanLabels(a.labels, c.minDetail * G.ppm, quant.colors.length);
+      if (outside) for (let i = 0; i < sol.length; i++) if (outside[i]) sol[i] = 255;
+      pickBase(pal, sol, c);
+      const br = brandColors(c.brand, c.minePrefer);
+      let z = null;
+      if (c.zones) z = brandZones(sprayZones(c, sol, pal), c, pal);
+      else if (br) assignBrand(br, pal.map(p => p.rgb)).forEach((e, i) => { pal[i].rgb = rgbOf(e.hex); });
+      const used = new Set(sol);
+      const stencils = pal.filter(p => !p.base && !p.skip && used.has(p.id)).length;
+      const cans = z ? z.cans.filter(cn => cn.letter).length : pal.filter(p => !p.skip && used.has(p.id)).length;
+      return { k, img: paintImage(sol, pal, c, z), stencils, cans, base: pal.some(p => p.base) };
+    } finally {
+      quant = sv.quant; S.autoTrace = sv.at; areaMasks = sv.am; forcedCounts = sv.fc; farPaints = sv.far;
+    }
+  }
+  async function showOptions() {
+    if (!S.img || !quant) return;
+    const c = ctl(), now = quant.K0 || quant.colors.length;
+    let ks = [now - 1, now, now + 1];
+    if (ks[0] < 2) ks = [2, 3, 4]; else if (ks[2] > 10) ks = [8, 9, 10];
+    const box = $('optionsBox'), row = box.querySelector('.opts');
+    row.innerHTML = ''; box.hidden = false;
+    box.querySelector('p').textContent = 'Working out 3 options…';
+    for (const k of ks) {
+      await new Promise(r => setTimeout(r, 20));
+      const o = optionFor(c, k), cv = document.createElement('canvas');
+      cv.width = o.img.width; cv.height = o.img.height; cv.getContext('2d').putImageData(o.img, 0, 0);
+      const card = document.createElement('button');
+      card.className = 'opt' + (k === now ? ' cur' : '');
+      card.append(cv);
+      const cap = document.createElement('span');
+      cap.innerHTML = `<b>${k} layers${k === now ? ' (now)' : ''}</b><br>${o.stencils} stencil${o.stencils === 1 ? '' : 's'}${o.base ? ' + base coat' : ''} · ${o.cans} paint${o.cans === 1 ? '' : 's'}`;
+      card.append(cap);
+      card.addEventListener('click', () => { box.hidden = true; $('nColors').value = String(k); updateSideInfo(); schedule(0); });
+      row.append(card);
+    }
+    box.querySelector('p').textContent = 'Click the one you like. Fewer layers = less cutting and spraying; more = more detail. Must-have colors, marks and paint choice are included.';
+  }
+
   // Outline of the marked areas, a few pixels thick, in working pixels.
   function markOutline() {
     if (!imp) return null;
@@ -1844,6 +1892,8 @@
 
   $('exportZip').addEventListener('click', exportZip);
   $('printSheet').addEventListener('click', printSheet);
+  $('showOptions').addEventListener('click', showOptions);
+  $('optionsBox').addEventListener('click', e => { if (e.target.id === 'optionsBox' || e.target.id === 'optionsClose') $('optionsBox').hidden = true; });
   $('downloadLayer').addEventListener('click', () => {
     const ly = layers.find(l => l.p.id === S.view.id);
     if (!ly) return;
