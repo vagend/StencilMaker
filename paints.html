@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>My Paints – Stencil Maker</title>
-<link rel="stylesheet" href="style.css?v=20261217">
+<link rel="stylesheet" href="style.css?v=20261218">
 <style>
   body { display: block; height: auto; min-height: 100%; }
   .wrap { max-width: 640px; margin: 0 auto; padding: 12px 16px 40px; }
@@ -38,7 +38,7 @@
   <span class="status" id="count"></span>
 </header>
 <div class="wrap">
-  <p class="hint">Scan the barcode on each spray can you have (Montana GOLD, Rust-Oleum Painter's Touch 2X and MTN 94 are known; an MTN 94 can is learned the first time you scan it and pick its color). In Stencil Maker, set <b>Paint brand</b> to <b>My paints</b> to use only these colors.</p>
+  <p class="hint">Scan the barcode on each spray can you have (the common US brands are known; a can the app doesn't know is saved under <b>Cans to sort out</b> so you can keep scanning, and learned once you pick its color). In Stencil Maker, set <b>Paint brand</b> to <b>My paints</b> to use only these colors.</p>
 
   <div class="bar">
     <button class="btn primary" id="scanBtn">📷 Scan a can</button>
@@ -47,6 +47,10 @@
   <div class="scanbox" id="scanbox"><video id="video" playsinline muted></video><div class="aim"></div></div>
   <p class="hint" id="scanHint"></p>
   <div id="found"></div>
+  <div id="unkBox" hidden><h2>Cans to sort out <span class="hint inline" id="unkCount"></span></h2>
+    <p class="hint">Barcodes the app doesn't know yet. Keep scanning; when you're done, tap <b>Find color</b> on each, then search for it below (or name it yourself). The app remembers each barcode after that.</p>
+    <div id="unkList"></div></div>
+  <p class="hint" id="pendingNote" hidden></p>
   <div class="own" id="ownBox">
     <input type="text" id="ownName" placeholder="Name on the can" style="flex:1;min-width:160px">
     <input type="color" id="ownColor" value="#888888" title="The paint's color">
@@ -61,16 +65,16 @@
   <div id="list"></div>
 
   <h2>Use them on your computer</h2>
-  <p class="hint">This list is saved in this browser only. To get it into Stencil Maker on your computer, send yourself the link (text, email…) and open it there: the cans are added to that browser's list.</p>
+  <p class="hint">This list is saved on this phone only. To use it in Stencil Maker on your computer, send yourself a link: <b>Share link</b> opens your phone's share menu (Messages, Mail, AirDrop…) so you can text or email it to yourself, or AirDrop it to a Mac. Open the link on the computer and the cans are added there.</p>
   <div class="bar">
-    <button class="btn primary" id="shareBtn">Send list to my computer</button>
+    <button class="btn primary" id="shareBtn">Share link (text / email it to yourself)</button>
     <button class="btn" id="copyBtn">Copy link</button>
   </div>
 </div>
 <div class="toast" id="toast"></div>
 
-<script src="js/paints.js?v=20261217"></script>
-<script src="js/mypaints.js?v=20261217"></script>
+<script src="js/paints.js?v=20261218"></script>
+<script src="js/mypaints.js?v=20261218"></script>
 <script>
 'use strict';
 (() => {
@@ -86,7 +90,7 @@
 
   function card(e, right) {
     const sub = `${esc(MyPaints.brandLabel(e))}${e.finish ? ' · ' + esc(e.finish) : ''}${e.barcode ? ' · ' + esc(e.barcode) : ''}`;
-    return `<div class="card"><span class="sw" style="background:${esc(e.hex)}"></span><div class="txt"><b>${esc((e.code ? e.code + ' ' : '') + e.name)}</b><span>${sub}</span></div>${right}</div>`;
+    return `<div class="card"><span class="sw" style="background:${esc(e.hex)}"></span><div class="txt"><b>${esc((e.code && e.code !== e.name ? e.code + ' ' : '') + e.name)}</b><span>${sub}</span></div>${right}</div>`;
   }
   function renderList() {
     const list = MyPaints.load(), cans = list.reduce((a, e) => a + (e.n || 1), 0);
@@ -119,9 +123,29 @@
     if (pendingCode) clearPending();
   });
 
-  // ---- unknown can: your own color ----
+  // ---- unknown cans: sort out later ----
   let pendingCode = '';
-  function clearPending() { pendingCode = ''; $('ownBox').classList.remove('on'); $('found').innerHTML = ''; }
+  function clearPending() {
+    if (pendingCode) MyPaints.dropUnknown(pendingCode);
+    pendingCode = ''; $('ownBox').classList.remove('on'); $('pendingNote').hidden = true; renderUnknown();
+  }
+  function renderUnknown() {
+    const l = MyPaints.unknown();
+    $('unkBox').hidden = !l.length;
+    $('unkCount').textContent = l.length ? `${l.length}` : '';
+    $('unkList').innerHTML = l.map((x, i) => `<div class="card"><span class="sw" style="background:repeating-linear-gradient(45deg,#bbb 0 4px,#eee 4px 8px)"></span><div class="txt"><b>${esc(x.code)}</b><span>${MyPaints.looksMTN(x.code) ? 'Montana Colors (MTN) can' : 'unknown can'}${x.n > 1 ? ` · scanned ${x.n}×` : ''}</span></div><span class="qty"><button class="btn small primary" data-u="${i}">Find color</button><button class="btn small" data-ux="${i}" title="Forget this barcode">✕</button></span></div>`).join('');
+  }
+  $('unkList').addEventListener('click', ev => {
+    const l = MyPaints.unknown(), f = ev.target.closest('button[data-u]'), x = ev.target.closest('button[data-ux]');
+    if (x) { MyPaints.dropUnknown(l[+x.dataset.ux].code); renderUnknown(); return; }
+    if (!f) return;
+    pendingCode = l[+f.dataset.u].code;
+    $('pendingNote').hidden = false;
+    $('pendingNote').innerHTML = `Finding the color for barcode <b>${esc(pendingCode)}</b>: search for it below (code or name on the label) and tap <b>Add</b>, or name it and pick its color here:`;
+    $('ownBox').classList.add('on');
+    $('q').value = MyPaints.looksMTN(pendingCode) ? 'MTN ' : ''; $('q').focus();
+    $('pendingNote').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
   $('ownAdd').addEventListener('click', () => {
     const name = $('ownName').value.trim();
     if (!name) { $('ownName').focus(); return; }
@@ -138,17 +162,13 @@
     if (navigator.vibrate) navigator.vibrate(60);
     const e = MyPaints.byBarcode(code);
     if (e) {
-      MyPaints.add(e); renderList(); clearPending();
+      MyPaints.add(e); renderList();
       $('found').innerHTML = card(e, '<span>✓ added</span>');
       toast(`Added ${(e.code ? e.code + ' ' : '') + e.name}`);
     } else {
-      pendingCode = code;
-      const mtn = MyPaints.looksMTN(code);
-      $('found').innerHTML = mtn
-        ? `<p class="hint">This is a Montana Colors (MTN) can, new to this app. Type the code on its label (like <b>RV-302</b>) or its name below and tap <b>Add</b>. The app remembers this barcode from then on.</p>`
-        : `<p class="hint">Barcode <b>${esc(code)}</b> isn't in the list. Search for the color below and tap <b>Add</b>, or name it and pick its color:</p>`;
-      $('ownBox').classList.add('on');
-      if (mtn) { $('q').value = 'MTN 94 '; $('q').focus(); }
+      MyPaints.addUnknown(code); renderUnknown();
+      $('found').innerHTML = `<p class="hint">Barcode <b>${esc(code)}</b> isn't known yet${MyPaints.looksMTN(code) ? ' (a Montana Colors / MTN can)' : ''}: saved under <b>Cans to sort out</b>. Keep scanning.</p>`;
+      toast('Unknown can saved for later. Keep scanning.');
     }
   }
   async function start() {
@@ -218,8 +238,8 @@
     try { await navigator.clipboard.writeText(t); toast('Link copied: paste it into a message to yourself'); }
     catch (e) { prompt('Copy this link:', t); }
   }
-  addEventListener('storage', renderList);
-  renderList();
+  addEventListener('storage', () => { renderList(); renderUnknown(); });
+  renderList(); renderUnknown();
 })();
 </script>
 </body>

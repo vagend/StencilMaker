@@ -367,7 +367,7 @@
       .filter(e => (!noGloss || !/gloss/.test(e.finish)) && !(b.skipFinish || []).includes(e.finish));
     return { ...b, list };
   }
-  const brandName = e => (e ? `${e.code} ${e.name}`.trim() : '');
+  const brandName = e => (e ? (e.code && e.code !== e.name ? `${e.code} ${e.name}` : e.name).trim() : '');
   // Brand colors nearest to rgb, closest first (lightness counts a bit more, like elsewhere).
   function nearestBrand(br, rgb, n = 6) {
     // A can that loses the color's strength (turns a muted teal gray) counts as a bit farther.
@@ -430,7 +430,7 @@
     return { cans, byId };
   }
   // Rough cost: cans still to buy, and vinyl for every stencil piece.
-  const TYPICAL_CAN = { montana: 9.5, rustoleum: 7, mtn94: 7.5 }; // US store prices, roughly
+  const TYPICAL_CAN = { montana: 9.5, rustoleum: 7, rustoleumMore: 7, mtn94: 7.5, krylon: 8, montanaBlack: 8, hardcore: 7.5 }; // US store prices, roughly
   function costOf(c) {
     const key = (c.brand || '').split('+').pop().split('-')[0];
     const can = $('canPrice').value !== '' ? +$('canPrice').value : TYPICAL_CAN[key] || 8;

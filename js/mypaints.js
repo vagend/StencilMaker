@@ -4,7 +4,8 @@
 'use strict';
 const MyPaints = (() => {
   const KEY = 'stencilmaker.mypaints';
-  const BRANDS = ['montana', 'rustoleum', 'mtn94'], PFX = { montana: 'm', rustoleum: 'r', mtn94: 't' };
+  // Every brand in Paints is known; each has a one-letter prefix for the link.
+  const BRANDS = Object.keys(Paints), PFX = { montana: 'm', rustoleum: 'r', mtn94: 't', rustoleumMore: 's', krylon: 'k', valspar: 'v', behr: 'b', montanaBlack: 'n', hardcore: 'h', molotow: 'w' };
   const digits = s => String(s || '').replace(/\D/g, '').replace(/^0+/, '');
 
   function load() {
@@ -96,7 +97,13 @@ const MyPaints = (() => {
     save(list);
     return fresh;
   }
+  // Cans scanned that no list knows yet, to sort out later: [{ code, t }].
+  const UNK = 'stencilmaker.unknown';
+  const unknown = () => { try { return JSON.parse(localStorage.getItem(UNK) || '[]') || []; } catch (e) { return []; } };
+  function setUnknown(l) { try { localStorage.setItem(UNK, JSON.stringify(l)); } catch (e) {} }
+  function addUnknown(code) { const l = unknown(); const c = l.find(x => digits(x.code) === digits(code)); if (c) c.n = (c.n || 1) + 1; else l.push({ code, n: 1, t: Date.now() }); setUnknown(l); return l; }
+  const dropUnknown = code => setUnknown(unknown().filter(x => digits(x.code) !== digits(code)));
   const link = (base, list = load()) => `${base}#paints=${encodeURIComponent(encode(list))}`;
 
-  return { load, save, catalog, byBarcode, looksMTN, search, add, setCount, brandLabel, encode, decode, merge, link };
+  return { load, save, catalog, byBarcode, looksMTN, unknown, addUnknown, dropUnknown, search, add, setCount, brandLabel, encode, decode, merge, link };
 })();
