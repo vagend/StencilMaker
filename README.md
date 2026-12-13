@@ -129,3 +129,4 @@ Plain HTML/CSS/JavaScript with no build step and no dependencies:
 - `js/trace.js`: pixel mask → smooth SVG cut paths
 - `js/zip.js`: minimal ZIP writer
 - `js/app.js`: UI and pipeline
+- `icons/`: home-screen icons (green spray can for My Paints, dripping "SM" for Stencil Maker); `manifest.json` and `manifest-paints.json` name the saved apps
