@@ -39,7 +39,7 @@ leaves your computer (no uploads, no account).
      shows under the layers and goes in paint-guide.txt. Colors come from the makers' own
      websites; check real cans or a chart before buying.
    - **My paints** (paints.html, open it on your phone): scan the barcode on each can you own
-     (Montana GOLD and BLACK, MTN 94 and Hardcore, Rust-Oleum 2X / Stops Rust / Universal and Krylon are recognized; unknown cans go to a "Cans to sort out" list so you can keep scanning; an MTN 94 can is learned the first time
+     (Montana GOLD and BLACK, MTN 94 and Hardcore, Rust-Oleum 2X / Stops Rust / Universal and Krylon are recognized; for an unknown can it reads the color code or name printed next to the barcode (Tesseract text reader, on the phone) and adds it; cans it can't read go to a "Cans to sort out" list so you can keep scanning; an MTN 94 can is learned the first time
      you scan it and pick its color, since Montana Colors doesn't publish barcodes; any other can you name and color yourself),
      or search by name or code. **Send list to my computer** makes a link; open it on the
      computer and the cans are added there. Then set **Paint brand** to **My paints on hand**
@@ -119,6 +119,7 @@ leaves your computer (no uploads, no account).
 Plain HTML/CSS/JavaScript with no build step and no dependencies:
 
 - `paints.html`, `js/mypaints.js`: My paints page (barcode scanning, on-hand list, link to move it between devices)
+- `js/vendor/tesseract/`: Tesseract.js 5.1.1 text reader with its English data (Apache-2.0, see the LICENSE files there), downloaded by the phone only the first time a barcode isn't known
 - `js/vendor/zxing.min.js`: ZXing barcode reader 0.21.3 (Apache-2.0, see js/vendor/ZXING-LICENSE.txt), used where the browser has no built-in barcode reader
 - `js/paints.js`: Montana GOLD and Rust-Oleum 2X can colors (codes, names, makers' RGB)
 - `js/quantize.js`: photo-matched colors (weighted k-means in Lab color space, must-have colors)

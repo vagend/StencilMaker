@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>My Paints – Stencil Maker</title>
-<link rel="stylesheet" href="style.css?v=20261218">
+<link rel="stylesheet" href="style.css?v=20261219">
 <style>
   body { display: block; height: auto; min-height: 100%; }
   .wrap { max-width: 640px; margin: 0 auto; padding: 12px 16px 40px; }
@@ -28,6 +28,7 @@
   .toast.on { opacity: 1; }
   .own { display: none; gap: 8px; flex-wrap: wrap; align-items: center; }
   .own.on { display: flex; }
+  .card img.lbl { width: 72px; height: 40px; object-fit: cover; border-radius: 4px; border: 1px solid var(--line); flex: none; }
   .own input[type=color] { width: 48px; height: 38px; border: 1px solid var(--line); border-radius: 6px; padding: 2px; background: var(--panel); }
 </style>
 </head>
@@ -38,7 +39,7 @@
   <span class="status" id="count"></span>
 </header>
 <div class="wrap">
-  <p class="hint">Scan the barcode on each spray can you have (the common US brands are known; a can the app doesn't know is saved under <b>Cans to sort out</b> so you can keep scanning, and learned once you pick its color). In Stencil Maker, set <b>Paint brand</b> to <b>My paints</b> to use only these colors.</p>
+  <p class="hint">Scan the barcode on each spray can you have (the common US brands are known; for a can the app doesn't know, it reads the color code or name printed next to the barcode and adds it; if it can't read it, the can goes under <b>Cans to sort out</b> so you can keep scanning). In Stencil Maker, set <b>Paint brand</b> to <b>My paints</b> to use only these colors.</p>
 
   <div class="bar">
     <button class="btn primary" id="scanBtn">📷 Scan a can</button>
@@ -73,8 +74,8 @@
 </div>
 <div class="toast" id="toast"></div>
 
-<script src="js/paints.js?v=20261218"></script>
-<script src="js/mypaints.js?v=20261218"></script>
+<script src="js/paints.js?v=20261219"></script>
+<script src="js/mypaints.js?v=20261219"></script>
 <script>
 'use strict';
 (() => {
@@ -133,17 +134,18 @@
     const l = MyPaints.unknown();
     $('unkBox').hidden = !l.length;
     $('unkCount').textContent = l.length ? `${l.length}` : '';
-    $('unkList').innerHTML = l.map((x, i) => `<div class="card"><span class="sw" style="background:repeating-linear-gradient(45deg,#bbb 0 4px,#eee 4px 8px)"></span><div class="txt"><b>${esc(x.code)}</b><span>${MyPaints.looksMTN(x.code) ? 'Montana Colors (MTN) can' : 'unknown can'}${x.n > 1 ? ` · scanned ${x.n}×` : ''}</span></div><span class="qty"><button class="btn small primary" data-u="${i}">Find color</button><button class="btn small" data-ux="${i}" title="Forget this barcode">✕</button></span></div>`).join('');
+    $('unkList').innerHTML = l.map((x, i) => `<div class="card">${x.img ? `<img class="lbl" src="${esc(x.img)}" alt="">` : '<span class="sw" style="background:repeating-linear-gradient(45deg,#bbb 0 4px,#eee 4px 8px)"></span>'}<div class="txt"><b>${esc(x.code)}</b><span>${MyPaints.looksMTN(x.code) ? 'Montana Colors (MTN) can' : 'unknown can'}${x.guess ? ` · maybe ${esc(x.guess)}` : ''}${x.n > 1 ? ` · scanned ${x.n}×` : ''}</span></div><span class="qty"><button class="btn small primary" data-u="${i}">Find color</button><button class="btn small" data-ux="${i}" title="Forget this barcode">✕</button></span></div>`).join('');
   }
   $('unkList').addEventListener('click', ev => {
     const l = MyPaints.unknown(), f = ev.target.closest('button[data-u]'), x = ev.target.closest('button[data-ux]');
     if (x) { MyPaints.dropUnknown(l[+x.dataset.ux].code); renderUnknown(); return; }
     if (!f) return;
-    pendingCode = l[+f.dataset.u].code;
+    const u = l[+f.dataset.u];
+    pendingCode = u.code;
     $('pendingNote').hidden = false;
     $('pendingNote').innerHTML = `Finding the color for barcode <b>${esc(pendingCode)}</b>: search for it below (code or name on the label) and tap <b>Add</b>, or name it and pick its color here:`;
     $('ownBox').classList.add('on');
-    $('q').value = MyPaints.looksMTN(pendingCode) ? 'MTN ' : ''; $('q').focus();
+    $('q').value = u.guess || (MyPaints.looksMTN(pendingCode) ? 'MTN ' : ''); $('q').dispatchEvent(new Event('input')); $('q').focus();
     $('pendingNote').scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
   $('ownAdd').addEventListener('click', () => {
@@ -167,9 +169,70 @@
       toast(`Added ${(e.code ? e.code + ' ' : '') + e.name}`);
     } else {
       MyPaints.addUnknown(code); renderUnknown();
-      $('found').innerHTML = `<p class="hint">Barcode <b>${esc(code)}</b> isn't known yet${MyPaints.looksMTN(code) ? ' (a Montana Colors / MTN can)' : ''}: saved under <b>Cans to sort out</b>. Keep scanning.</p>`;
-      toast('Unknown can saved for later. Keep scanning.');
+      $('found').innerHTML = `<p class="hint">Barcode <b>${esc(code)}</b> isn't known yet. Reading the label…</p>`;
+      readLabel(code);
     }
+  }
+
+  // ---- reading the label (code / name printed next to the barcode) ----
+  // Tesseract (Apache-2.0) runs on the phone; it's only downloaded (about 7 MB, once) the first
+  // time a barcode isn't known.
+  let ocr = null;
+  const loadOCR = () => new Promise(res => { if (window.Tesseract) return res(); const sc = document.createElement('script'); sc.src = 'js/vendor/tesseract/tesseract.min.js?v=5.1.1'; sc.onload = res; sc.onerror = res; document.head.appendChild(sc); });
+  async function reader() {
+    if (!ocr) ocr = (async () => {
+      await loadOCR();
+      const dir = new URL('js/vendor/tesseract/', location.href).href;
+      return Tesseract.createWorker('eng', 1, { workerPath: dir + 'worker.min.js', corePath: dir, langPath: dir.replace(/\/$/, ''), workerBlobURL: false });
+    })().catch(e => { ocr = null; throw e; });
+    return ocr;
+  }
+  function frame() {
+    const v = $('video');
+    if (!v.videoWidth) return null;
+    const k = Math.min(1, 1600 / v.videoWidth), c = document.createElement('canvas');
+    c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
+    c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+    return c;
+  }
+  function thumb(c) {
+    const t = document.createElement('canvas'), k = 240 / c.width;
+    t.width = 240; t.height = Math.round(c.height * k);
+    t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
+    return t.toDataURL('image/jpeg', 0.6);
+  }
+  let reading = Promise.resolve();
+  function readLabel(code) {
+    const first = frame();
+    if (first) MyPaints.noteUnknown(code, { img: thumb(first) });
+    renderUnknown();
+    reading = reading.then(async () => {
+      let guess = null;
+      try {
+        const w = await reader();
+        // a few frames, in case the first one is blurry or the text is cut off
+        for (let i = 0; i < 3; i++) {
+          const c = i === 0 ? first : (stream && frame());
+          if (!c) break;
+          const { data } = await w.recognize(c);
+          const m = MyPaints.fromText(data.text, code);
+          if (m) guess = guess && guess.sure ? guess : m;
+          if (m && m.sure) break;
+          await new Promise(r => setTimeout(r, 300));
+        }
+      } catch (e) { /* couldn't load or run the text reader: leave it to sort out */ }
+      if (guess && guess.sure && !MyPaints.byBarcode(code)) {
+        const e = { ...guess.e, barcode: code };
+        MyPaints.add(e); MyPaints.dropUnknown(code); renderList(); renderUnknown();
+        $('found').innerHTML = card(e, '<span>✓ added</span>') + '<p class="hint">Read from the label. Wrong one? Tap − in <b>On hand</b> to remove it.</p>';
+        toast(`Read the label: added ${(e.code && e.code !== e.name ? e.code + ' ' : '') + e.name}`);
+        return;
+      }
+      if (guess) MyPaints.noteUnknown(code, { guess: guess.e.code && guess.e.code !== guess.e.name ? guess.e.code : guess.e.name });
+      renderUnknown();
+      $('found').innerHTML = `<p class="hint">Barcode <b>${esc(code)}</b> isn't known and the label couldn't be read${guess ? ' for sure' : ''}: saved under <b>Cans to sort out</b>. Keep scanning.</p>`;
+      toast('Unknown can saved for later. Keep scanning.');
+    });
   }
   async function start() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { $('scanHint').textContent = 'This browser can\'t use the camera here. Search by name or code instead.'; return; }

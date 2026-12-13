@@ -103,7 +103,35 @@ const MyPaints = (() => {
   function setUnknown(l) { try { localStorage.setItem(UNK, JSON.stringify(l)); } catch (e) {} }
   function addUnknown(code) { const l = unknown(); const c = l.find(x => digits(x.code) === digits(code)); if (c) c.n = (c.n || 1) + 1; else l.push({ code, n: 1, t: Date.now() }); setUnknown(l); return l; }
   const dropUnknown = code => setUnknown(unknown().filter(x => digits(x.code) !== digits(code)));
+  function noteUnknown(code, fields) { const l = unknown(); const c = l.find(x => digits(x.code) === digits(code)); if (c) { Object.assign(c, fields); setUnknown(l); } }
+
+  // The can named by text read off its label (code like RV-302, G6280, BLK 1005, 334072, or
+  // the color's name). Returns { e, sure } for the best match, or null. barcode narrows it to
+  // Montana Colors when it is one of theirs.
+  const norm = t => ' ' + String(t).toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim() + ' ';
+  function fromText(text, barcode = '') {
+    const T = norm(text);
+    // letter O / I / L next to digits is usually a misread 0 / 1
+    const D = T.replace(/O(?=\d)|(?<=\d)O/g, '0').replace(/[IL](?=\d)|(?<=\d)[IL]/g, '1');
+    const mtn = barcode && looksMTN(barcode);
+    const hits = [];
+    for (const e of catalog()) {
+      if (mtn && e.b !== 'mtn94' && e.b !== 'hardcore') continue;
+      let s = 0;
+      const name = norm(e.name.replace(/\(.*?\)/g, ' ')), code = norm(e.code);
+      if (code !== name && code.replace(/ /g, '').length >= 3) {
+        const re = new RegExp(code.trim().replace(/ /g, ' ?').replace(/([A-Z])(\d)/g, '$1 ?$2').replace(/(\d)([A-Z])/g, '$1 ?$2'));
+        if (new RegExp(' ' + re.source + ' ').test(D)) s += 3;
+      }
+      if (name.trim().length >= 6 && T.includes(name)) s += 2;
+      if (s) hits.push({ e, s: s + (e.barcode ? 0 : 0.5) });
+    }
+    if (!hits.length) return null;
+    hits.sort((a, b) => b.s - a.s);
+    return { e: hits[0].e, sure: hits[0].s >= 2 && (hits.length === 1 || hits[0].s > hits[1].s) };
+  }
+
   const link = (base, list = load()) => `${base}#paints=${encodeURIComponent(encode(list))}`;
 
-  return { load, save, catalog, byBarcode, looksMTN, unknown, addUnknown, dropUnknown, search, add, setCount, brandLabel, encode, decode, merge, link };
+  return { load, save, catalog, byBarcode, looksMTN, unknown, addUnknown, dropUnknown, noteUnknown, fromText, search, add, setCount, brandLabel, encode, decode, merge, link };
 })();
