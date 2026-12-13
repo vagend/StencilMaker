@@ -131,7 +131,56 @@ const MyPaints = (() => {
     return { e: hits[0].e, sure: hits[0].s >= 2 && (hits.length === 1 || hits[0].s > hits[1].s) };
   }
 
+  // Every can the text read off a label might be, best first: [{ e, s }]. Forgiving: words of
+  // the color's name count even with one letter misread, and the brand / product line
+  // (ColorMaxx, Fusion, Gloss...) helps break ties. For "Read the name" on the phone.
+  function lev(a, b) {
+    const d = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+      let p = d[0]; d[0] = i;
+      for (let j = 1; j <= b.length; j++) { const t = d[j]; d[j] = Math.min(d[j] + 1, d[j - 1] + 1, p + (a[i - 1] === b[j - 1] ? 0 : 1)); p = t; }
+    }
+    return d[b.length];
+  }
+  function candidates(text, barcode = '', max = 6) {
+    const T = norm(text), D = T.replace(/O(?=\d)|(?<=\d)O/g, '0').replace(/[IL](?=\d)|(?<=\d)[IL]/g, '1');
+    const words = s => norm(s).trim().split(' ').filter(w => w.length >= 3);
+    const read = [...new Set(words(T).concat(words(D)))];
+    if (!read.length) return [];
+    const memo = new Map();
+    const near = w => {
+      if (memo.has(w)) return memo.get(w);
+      let v = read.includes(w) ? 1 : 0;
+      if (!v && w.length >= 5) for (const r of read) if (Math.abs(r.length - w.length) <= 1 && lev(r, w) <= 1) { v = 0.8; break; }
+      memo.set(w, v); return v;
+    };
+    const mtn = barcode && looksMTN(barcode), hits = [];
+    for (const e of catalog()) {
+      if (mtn && e.b !== 'mtn94' && e.b !== 'hardcore') continue;
+      const nameW = words(e.name.replace(/\(.*?\)/g, ' '));
+      let s = 0;
+      if (nameW.length) {
+        let got = 0;
+        for (const w of nameW) got += near(w);
+        // a whole name counts more, unless it's one short common word ("Red", "Gold")
+        const whole = got >= nameW.length * 0.99 && (nameW.length > 1 || nameW[0].length >= 6);
+        if (got) s += 2 * got / nameW.length + (whole ? 1 : 0) + 0.15 * got;
+      }
+      const code = norm(e.code);
+      if (code !== norm(e.name) && code.replace(/ /g, '').length >= 3) {
+        const re = code.trim().replace(/ /g, ' ?').replace(/([A-Z])(\d)/g, '$1 ?$2').replace(/(\d)([A-Z])/g, '$1 ?$2');
+        if (new RegExp(' ' + re + ' ').test(D)) s += 3;
+      }
+      if (!s) continue;
+      for (const w of words(((e.name.match(/\((.*?)\)/) || [])[1] || ''))) s += 0.4 * near(w); // product line, finish
+      for (const w of new Set(words(Paints[e.b].label))) s += 0.8 * near(w); // brand
+      hits.push({ e, s });
+    }
+    hits.sort((a, b) => b.s - a.s);
+    return hits.filter(h => h.s >= hits[0].s * 0.5).slice(0, max);
+  }
+
   const link = (base, list = load()) => `${base}#paints=${encodeURIComponent(encode(list))}`;
 
-  return { load, save, catalog, byBarcode, looksMTN, unknown, addUnknown, dropUnknown, noteUnknown, fromText, search, add, setCount, brandLabel, encode, decode, merge, link };
+  return { load, save, catalog, byBarcode, looksMTN, unknown, addUnknown, dropUnknown, noteUnknown, fromText, candidates, search, add, setCount, brandLabel, encode, decode, merge, link };
 })();

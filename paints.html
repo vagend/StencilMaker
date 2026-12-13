@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>My Paints – Stencil Maker</title>
-<link rel="stylesheet" href="style.css?v=20261219">
+<link rel="stylesheet" href="style.css?v=20261220">
 <style>
   body { display: block; height: auto; min-height: 100%; }
   .wrap { max-width: 640px; margin: 0 auto; padding: 12px 16px 40px; }
@@ -29,6 +29,12 @@
   .own { display: none; gap: 8px; flex-wrap: wrap; align-items: center; }
   .own.on { display: flex; }
   .card img.lbl { width: 72px; height: 40px; object-fit: cover; border-radius: 4px; border: 1px solid var(--line); flex: none; }
+  .scanbox[data-mode=text] .aim { top: 22%; height: 56%; left: 6%; right: 6%; }
+  .scanbox[data-mode=color] .aim { display: none; }
+  .scanbox .dot { position: absolute; width: 36px; height: 36px; margin: -18px 0 0 -18px; border: 3px solid #fff; border-radius: 50%; box-shadow: 0 0 0 2px #000, inset 0 0 0 2px #000; pointer-events: none; }
+  .pickrow { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+  .pickrow .big { width: 56px; height: 56px; border-radius: 8px; border: 1px solid var(--line); flex: none; }
+  .own h2 { width: 100%; margin: 6px 0 0; }
   .own input[type=color] { width: 48px; height: 38px; border: 1px solid var(--line); border-radius: 6px; padding: 2px; background: var(--panel); }
 </style>
 <link rel="icon" type="image/png" sizes="32x32" href="icons/paints-32.png">
@@ -47,10 +53,17 @@
   <p class="hint">Scan the barcode on each spray can you have (the common US brands are known; for a can the app doesn't know, it reads the color code or name printed next to the barcode and adds it; if it can't read it, the can goes under <b>Cans to sort out</b> so you can keep scanning). In Stencil Maker, set <b>Paint brand</b> to <b>My paints</b> to use only these colors.</p>
 
   <div class="bar">
-    <button class="btn primary" id="scanBtn">📷 Scan a can</button>
+    <button class="btn primary" id="scanBtn">📷 Scan barcode</button>
+    <button class="btn" id="readBtn">🔤 Read the name</button>
+    <button class="btn" id="handBtn">✎ Add a can by hand</button>
     <button class="btn" id="stopBtn" hidden>Stop camera</button>
   </div>
-  <div class="scanbox" id="scanbox"><video id="video" playsinline muted></video><div class="aim"></div></div>
+  <div class="scanbox" id="scanbox"><video id="video" playsinline muted></video><div class="aim"></div><div class="dot" id="dot" hidden></div></div>
+  <div class="bar" id="readCtl" hidden><button class="btn primary" id="readNow">Read it</button><button class="btn" id="readToScan">Back to barcode</button></div>
+  <div id="pickCtl" hidden>
+    <div class="pickrow"><span class="big" id="pickSw"></span><div><b id="pickHex">…</b><br><span class="hint inline" id="pickWhite">White not set: colors may look off</span></div></div>
+    <div class="bar"><button class="btn primary" id="pickUse">Use this color</button><button class="btn" id="pickSetWhite">This spot is white</button><button class="btn" id="pickCancel">Cancel</button></div>
+  </div>
   <p class="hint" id="scanHint"></p>
   <div id="found"></div>
   <div id="unkBox" hidden><h2>Cans to sort out <span class="hint inline" id="unkCount"></span></h2>
@@ -58,9 +71,12 @@
     <div id="unkList"></div></div>
   <p class="hint" id="pendingNote" hidden></p>
   <div class="own" id="ownBox">
+    <h2>Add a can by hand</h2>
     <input type="text" id="ownName" placeholder="Name on the can" style="flex:1;min-width:160px">
     <input type="color" id="ownColor" value="#888888" title="The paint's color">
+    <button class="btn" id="ownPick">📷 Pick color with camera</button>
     <button class="btn primary" id="ownAdd">Add as my own color</button>
+    <p class="hint" style="width:100%;margin:0">For the truest color, point the camera at paint sprayed on white paper (or the color swatch on the label), not the cap. Tap <b>This spot is white</b> on plain white paper first, in the same light.</p>
   </div>
 
   <h2>Or find it by name or code</h2>
@@ -79,8 +95,8 @@
 </div>
 <div class="toast" id="toast"></div>
 
-<script src="js/paints.js?v=20261219"></script>
-<script src="js/mypaints.js?v=20261219"></script>
+<script src="js/paints.js?v=20261220"></script>
+<script src="js/mypaints.js?v=20261220"></script>
 <script>
 'use strict';
 (() => {
@@ -239,23 +255,38 @@
       toast('Unknown can saved for later. Keep scanning.');
     });
   }
-  async function start() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { $('scanHint').textContent = 'This browser can\'t use the camera here. Search by name or code instead.'; return; }
+  // The camera has three jobs: 'barcode' (scan), 'text' (read the name), 'color' (dropper).
+  let mode = '';
+  async function openCam() {
+    if (stream) return true;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { $('scanHint').textContent = 'This browser can\'t use the camera here. Search by name or code instead.'; return false; }
     try {
       stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
-    } catch (err) { $('scanHint').textContent = 'No camera access (' + err.name + '). Allow the camera for this site, or search by name or code.'; return; }
+    } catch (err) { $('scanHint').textContent = 'No camera access (' + err.name + '). Allow the camera for this site, or search by name or code.'; return false; }
     const v = $('video');
     v.srcObject = stream; await v.play();
-    $('scanbox').classList.add('on'); $('scanBtn').hidden = true; $('stopBtn').hidden = false;
+    return true;
+  }
+  async function start(m = 'barcode') {
+    if (!await openCam()) return;
+    clearTimeout(timer);
+    mode = m;
+    $('scanbox').dataset.mode = m;
+    $('scanbox').classList.add('on'); $('stopBtn').hidden = false;
+    $('readCtl').hidden = m !== 'text'; $('pickCtl').hidden = m !== 'color'; $('dot').hidden = m !== 'color';
+    $('scanBtn').classList.toggle('primary', m !== 'barcode'); $('scanBtn').hidden = m === 'barcode';
+    $('scanbox').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (m === 'text') { $('scanHint').textContent = 'Put the paint\'s name (and code, if the can has one) inside the yellow box, hold still, and tap Read it.'; return; }
+    if (m === 'color') { $('scanHint').textContent = 'Put the circle on the paint (tap the picture to move it). Tap This spot is white on white paper first for truer color.'; placeDot(); pickTick(); return; }
     $('scanHint').textContent = 'Hold the barcode inside the yellow box. Each can is added once; scan the same can again after a few seconds to add another one.';
-    if ('BarcodeDetector' in window) {
+    if (!detector && !zx && 'BarcodeDetector' in window) {
       try {
         const ok = await BarcodeDetector.getSupportedFormats();
         if (ok.includes('ean_13') || ok.includes('upc_a')) detector = new BarcodeDetector({ formats: ['ean_13', 'upc_a', 'ean_8', 'upc_e'].filter(f => ok.includes(f)) });
       } catch (e) { detector = null; }
     }
     if (!detector && !window.ZXing) await loadZX();
-    if (!detector && window.ZXing) {
+    if (!detector && !zx && window.ZXing) {
       const hints = new Map();
       hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.UPC_A, ZXing.BarcodeFormat.EAN_8, ZXing.BarcodeFormat.UPC_E]);
       hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
@@ -267,7 +298,7 @@
   const loadZX = () => new Promise(res => { const sc = document.createElement('script'); sc.src = 'js/vendor/zxing.min.js?v=0.21.3'; sc.onload = res; sc.onerror = res; document.head.appendChild(sc); });
   const cv = document.createElement('canvas');
   async function tick() {
-    if (!stream) return;
+    if (!stream || mode !== 'barcode') return;
     const v = $('video');
     try {
       if (detector) {
@@ -287,12 +318,134 @@
   function stop() {
     clearTimeout(timer);
     if (stream) stream.getTracks().forEach(t => t.stop());
-    stream = null; $('scanbox').classList.remove('on'); $('scanBtn').hidden = false; $('stopBtn').hidden = true; $('scanHint').textContent = '';
+    stream = null; mode = '';
+    $('scanbox').classList.remove('on'); $('scanBtn').hidden = false; $('scanBtn').classList.add('primary'); $('stopBtn').hidden = true; $('scanHint').textContent = '';
+    $('readCtl').hidden = $('pickCtl').hidden = $('dot').hidden = true;
   }
-  $('scanBtn').addEventListener('click', async () => {
-    start();
-  });
+  $('scanBtn').addEventListener('click', () => start('barcode'));
+  $('readBtn').addEventListener('click', () => start('text'));
+  $('readToScan').addEventListener('click', () => start('barcode'));
   $('stopBtn').addEventListener('click', stop);
+  $('handBtn').addEventListener('click', () => { $('ownBox').classList.add('on'); $('ownName').focus(); $('ownBox').scrollIntoView({ behavior: 'smooth', block: 'center' }); });
+
+  // Where a point of the camera box is in the video (the video fills the box, cut off at the sides).
+  function boxToVideo(px, py) {
+    const v = $('video'), r = $('scanbox').getBoundingClientRect();
+    const k = Math.max(r.width / v.videoWidth, r.height / v.videoHeight);
+    return { x: (px - (r.width - v.videoWidth * k) / 2) / k, y: (py - (r.height - v.videoHeight * k) / 2) / k, k };
+  }
+
+  // ---- read the name: the text in the yellow box, matched to every brand's list ----
+  let cands = [], readText = '';
+  $('readNow').addEventListener('click', async () => {
+    const v = $('video');
+    if (!v.videoWidth) return;
+    const box = $('scanbox').getBoundingClientRect(), aim = $('scanbox').querySelector('.aim').getBoundingClientRect();
+    const a = boxToVideo(aim.left - box.left, aim.top - box.top), w = aim.width / a.k, h = aim.height / a.k;
+    const up = Math.max(1, Math.min(2.5, 1400 / w)), c = document.createElement('canvas');
+    c.width = Math.round(w * up); c.height = Math.round(h * up);
+    c.getContext('2d').drawImage(v, a.x, a.y, w, h, 0, 0, c.width, c.height);
+    $('readNow').disabled = true;
+    $('found').innerHTML = `<p class="hint">Reading…${window.Tesseract ? '' : ' (the first time takes a little longer: the reader is being loaded)'}</p>`;
+    let text = '';
+    try {
+      const wk = await reader();
+      text = (await wk.recognize(c)).data.text;
+      // light letters on a dark label: try it the other way round too
+      if ((text.match(/[A-Za-z]/g) || []).length < 6) {
+        const g = c.getContext('2d'), d = g.getImageData(0, 0, c.width, c.height);
+        for (let i = 0; i < d.data.length; i += 4) { d.data[i] = 255 - d.data[i]; d.data[i + 1] = 255 - d.data[i + 1]; d.data[i + 2] = 255 - d.data[i + 2]; }
+        g.putImageData(d, 0, 0);
+        const t2 = (await wk.recognize(c)).data.text;
+        if ((t2.match(/[A-Za-z]/g) || []).length > (text.match(/[A-Za-z]/g) || []).length) text = t2;
+      }
+    } catch (e) { $('found').innerHTML = '<p class="hint">The text reader couldn\'t start on this phone. Type the name below instead.</p>'; $('readNow').disabled = false; return; }
+    $('readNow').disabled = false;
+    readText = text.split('\n').map(l => l.replace(/[^A-Za-z0-9'&+\- ]+/g, ' ').replace(/\s+/g, ' ').trim()).filter(l => (l.match(/[A-Za-z0-9]/g) || []).length >= 3).join(' · ');
+    if (!readText) { $('found').innerHTML = '<p class="hint">No words found. Get closer so the name fills the yellow box, avoid glare, and tap <b>Read it</b> again.</p>'; return; }
+    cands = MyPaints.candidates(text, pendingCode);
+    $('found').innerHTML = `<p class="hint">Read: “${esc(readText)}”</p>`
+      + (cands.length ? '<p class="hint">Is it one of these? Tap <b>Add</b>.</p>' + cands.map((h, i) => card(h.e, `<button class="btn small primary" data-c="${i}">Add</button>`)).join('')
+        : '<p class="hint">That isn\'t in any brand list the app knows.</p>')
+      + `<div class="bar"><button class="btn" id="useRead">${cands.length ? 'None of these: ' : ''}use this as the name of my own color</button></div>`;
+  });
+  $('found').addEventListener('click', ev => {
+    const b = ev.target.closest('button[data-c]');
+    if (b) {
+      const e = { ...cands[+b.dataset.c].e };
+      if (pendingCode && !e.barcode) e.barcode = pendingCode;
+      MyPaints.add(e); renderList(); toast(`Added ${(e.code && e.code !== e.name ? e.code + ' ' : '') + e.name}`);
+      $('found').innerHTML = card(e, '<span>✓ added</span>');
+      if (pendingCode) clearPending();
+      return;
+    }
+    if (ev.target.id === 'useRead') {
+      const words = readText.replace(/ · /g, ' ').split(' ').filter(w => /[A-Za-z]{2}/.test(w)).slice(0, 6);
+      $('ownName').value = words.map(w => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+      $('ownBox').classList.add('on');
+      start('color');
+      $('scanHint').textContent = 'Name filled in (fix it below if needed). Now pick the paint\'s color: put the circle on the paint and tap Use this color.';
+    }
+  });
+
+  // ---- color dropper: the average color under the circle ----
+  let dotAt = { x: 0.5, y: 0.5 }, seen = null, white = null;
+  const pcv = document.createElement('canvas');
+  const lin = c => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  const gam = c => 255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
+  const hex = rgb => '#' + rgb.map(c => Math.round(Math.max(0, Math.min(255, c))).toString(16).padStart(2, '0')).join('');
+  function shown() { // what the paint looks like, corrected so the white paper is white
+    if (!seen) return null;
+    if (!white) return seen;
+    return seen.map((c, i) => gam(Math.min(1, lin(c) / Math.max(0.02, lin(white[i])))));
+  }
+  function placeDot() { const r = $('scanbox').getBoundingClientRect(); $('dot').style.left = dotAt.x * r.width + 'px'; $('dot').style.top = dotAt.y * r.height + 'px'; }
+  $('scanbox').addEventListener('pointerdown', ev => {
+    if (mode !== 'color') return;
+    const r = $('scanbox').getBoundingClientRect();
+    dotAt = { x: (ev.clientX - r.left) / r.width, y: (ev.clientY - r.top) / r.height };
+    seen = null; placeDot();
+  });
+  function pickTick() {
+    if (!stream || mode !== 'color') return;
+    const v = $('video');
+    if (v.videoWidth) {
+      const r = $('scanbox').getBoundingClientRect(), p = boxToVideo(dotAt.x * r.width, dotAt.y * r.height);
+      const rad = Math.max(3, Math.round(13 / p.k)), n = 2 * rad;
+      const sx = Math.max(0, Math.min(v.videoWidth - n, Math.round(p.x - rad))), sy = Math.max(0, Math.min(v.videoHeight - n, Math.round(p.y - rad)));
+      pcv.width = pcv.height = n;
+      const g = pcv.getContext('2d', { willReadFrequently: true });
+      g.drawImage(v, sx, sy, n, n, 0, 0, n, n);
+      const d = g.getImageData(0, 0, n, n).data, ch = [[], [], []];
+      for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+        if ((x - rad + 0.5) ** 2 + (y - rad + 0.5) ** 2 > rad * rad) continue;
+        const i = (y * n + x) * 4; ch[0].push(d[i]); ch[1].push(d[i + 1]); ch[2].push(d[i + 2]);
+      }
+      // middle of each channel (ignores a glint or a speck), smoothed over a few frames
+      const mid = ch.map(a => { a.sort((p, q) => p - q); const lo = Math.floor(a.length * 0.25), hi = Math.ceil(a.length * 0.75); let t = 0; for (let i = lo; i < hi; i++) t += a[i]; return t / (hi - lo); });
+      seen = seen ? seen.map((c, i) => c * 0.6 + mid[i] * 0.4) : mid;
+      const h = hex(shown());
+      $('pickSw').style.background = h; $('pickHex').textContent = h;
+    }
+    timer = setTimeout(pickTick, 120);
+  }
+  $('pickSetWhite').addEventListener('click', () => {
+    if (!seen) return;
+    white = seen.slice();
+    $('pickWhite').textContent = 'White set ✓ (keep the same light)';
+    toast('White set. Now put the circle on the paint.');
+  });
+  $('pickUse').addEventListener('click', () => {
+    const c = shown();
+    if (!c) return;
+    $('ownColor').value = hex(c);
+    $('ownBox').classList.add('on'); stop();
+    $('ownBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    toast('Color set. Check the name, then tap Add as my own color.');
+    if (!$('ownName').value) $('ownName').focus();
+  });
+  $('pickCancel').addEventListener('click', stop);
+  $('ownPick').addEventListener('click', () => start('color'));
   addEventListener('pagehide', stop);
 
   // ---- send to computer ----
