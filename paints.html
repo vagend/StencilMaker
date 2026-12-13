@@ -34,6 +34,10 @@
   .scanbox .dot { position: absolute; width: 36px; height: 36px; margin: -18px 0 0 -18px; border: 3px solid #fff; border-radius: 50%; box-shadow: 0 0 0 2px #000, inset 0 0 0 2px #000; pointer-events: none; }
   .pickrow { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
   .pickrow .big { width: 56px; height: 56px; border-radius: 8px; border: 1px solid var(--line); flex: none; }
+  /* phone: 16px text boxes (iPhone zooms in on smaller ones), thumb-sized buttons */
+  input[type=search], input[type=text] { font-size: 16px; }
+  .wrap .btn { padding: 10px 14px; }
+  .wrap .btn.small { padding: 8px 12px; }
   .own h2 { width: 100%; margin: 6px 0 0; }
   .own input[type=color] { width: 48px; height: 38px; border: 1px solid var(--line); border-radius: 6px; padding: 2px; background: var(--panel); }
 </style>
@@ -140,7 +144,7 @@
     const b = ev.target.closest('button[data-r]');
     if (!b) return;
     const e = { ...results[+b.dataset.r] };
-    if (pendingCode && !e.barcode) e.barcode = pendingCode; // an unknown barcode you just scanned
+    if (pendingCode) e.barcode = pendingCode; // the barcode on the can in hand (may differ from the maker's list)
     MyPaints.add(e); renderList(); toast(`Added ${e.code} ${e.name}`);
     if (pendingCode) clearPending();
   });
@@ -373,7 +377,7 @@
     const b = ev.target.closest('button[data-c]');
     if (b) {
       const e = { ...cands[+b.dataset.c].e };
-      if (pendingCode && !e.barcode) e.barcode = pendingCode;
+      if (pendingCode) e.barcode = pendingCode; // the barcode on the can in hand (may differ from the maker's list)
       MyPaints.add(e); renderList(); toast(`Added ${(e.code && e.code !== e.name ? e.code + ' ' : '') + e.name}`);
       $('found').innerHTML = card(e, '<span>✓ added</span>');
       if (pendingCode) clearPending();
@@ -383,6 +387,7 @@
       const words = readText.replace(/ · /g, ' ').split(' ').filter(w => /[A-Za-z]{2}/.test(w)).slice(0, 6);
       $('ownName').value = words.map(w => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(' ');
       $('ownBox').classList.add('on');
+      $('found').innerHTML = '';
       start('color');
       $('scanHint').textContent = 'Name filled in (fix it below if needed). Now pick the paint\'s color: put the circle on the paint and tap Use this color.';
     }
