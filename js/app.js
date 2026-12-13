@@ -364,7 +364,7 @@
     const b = Paints[key.split('-')[0]], noGloss = key.endsWith('-nogloss');
     if (!b.lab) b.lab = b.colors.map(e => Quant.rgbToLab(rgbOf(e[2])));
     const list = b.colors.map((e, i) => ({ code: e[0], name: e[1], hex: e[2], finish: e[3], lab: b.lab[i] }))
-      .filter(e => !noGloss || !/gloss/.test(e.finish));
+      .filter(e => (!noGloss || !/gloss/.test(e.finish)) && !(b.skipFinish || []).includes(e.finish));
     return { ...b, list };
   }
   const brandName = e => (e ? `${e.code} ${e.name}`.trim() : '');
@@ -430,7 +430,7 @@
     return { cans, byId };
   }
   // Rough cost: cans still to buy, and vinyl for every stencil piece.
-  const TYPICAL_CAN = { montana: 9.5, rustoleum: 7 }; // US store prices, roughly
+  const TYPICAL_CAN = { montana: 9.5, rustoleum: 7, mtn94: 7.5 }; // US store prices, roughly
   function costOf(c) {
     const key = (c.brand || '').split('+').pop().split('-')[0];
     const can = $('canPrice').value !== '' ? +$('canPrice').value : TYPICAL_CAN[key] || 8;

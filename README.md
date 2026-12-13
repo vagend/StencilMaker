@@ -39,7 +39,8 @@ leaves your computer (no uploads, no account).
      shows under the layers and goes in paint-guide.txt. Colors come from the makers' own
      websites; check real cans or a chart before buying.
    - **My paints** (paints.html, open it on your phone): scan the barcode on each can you own
-     (Montana GOLD and Rust-Oleum 2X are recognized; any other can you name and color yourself),
+     (Montana GOLD, Rust-Oleum 2X and MTN 94 are recognized; an MTN 94 can is learned the first time
+     you scan it and pick its color, since Montana Colors doesn't publish barcodes; any other can you name and color yourself),
      or search by name or code. **Send list to my computer** makes a link; open it on the
      computer and the cans are added there. Then set **Paint brand** to **My paints on hand**
      and every color comes from your own cans. Stencils that end up with the same single can are

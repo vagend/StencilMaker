@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>My Paints – Stencil Maker</title>
-<link rel="stylesheet" href="style.css?v=20261216">
+<link rel="stylesheet" href="style.css?v=20261217">
 <style>
   body { display: block; height: auto; min-height: 100%; }
   .wrap { max-width: 640px; margin: 0 auto; padding: 12px 16px 40px; }
@@ -38,7 +38,7 @@
   <span class="status" id="count"></span>
 </header>
 <div class="wrap">
-  <p class="hint">Scan the barcode on each spray can you have (Montana GOLD and Rust-Oleum Painter's Touch 2X are known). In Stencil Maker, set <b>Paint brand</b> to <b>My paints</b> to use only these colors.</p>
+  <p class="hint">Scan the barcode on each spray can you have (Montana GOLD, Rust-Oleum Painter's Touch 2X and MTN 94 are known; an MTN 94 can is learned the first time you scan it and pick its color). In Stencil Maker, set <b>Paint brand</b> to <b>My paints</b> to use only these colors.</p>
 
   <div class="bar">
     <button class="btn primary" id="scanBtn">📷 Scan a can</button>
@@ -69,8 +69,8 @@
 </div>
 <div class="toast" id="toast"></div>
 
-<script src="js/paints.js?v=20261216"></script>
-<script src="js/mypaints.js?v=20261216"></script>
+<script src="js/paints.js?v=20261217"></script>
+<script src="js/mypaints.js?v=20261217"></script>
 <script>
 'use strict';
 (() => {
@@ -143,8 +143,12 @@
       toast(`Added ${(e.code ? e.code + ' ' : '') + e.name}`);
     } else {
       pendingCode = code;
-      $('found').innerHTML = `<p class="hint">Barcode <b>${esc(code)}</b> isn't in the list. Search for the color below and tap <b>Add</b>, or name it and pick its color:</p>`;
+      const mtn = MyPaints.looksMTN(code);
+      $('found').innerHTML = mtn
+        ? `<p class="hint">This is a Montana Colors (MTN) can, new to this app. Type the code on its label (like <b>RV-302</b>) or its name below and tap <b>Add</b>. The app remembers this barcode from then on.</p>`
+        : `<p class="hint">Barcode <b>${esc(code)}</b> isn't in the list. Search for the color below and tap <b>Add</b>, or name it and pick its color:</p>`;
       $('ownBox').classList.add('on');
+      if (mtn) { $('q').value = 'MTN 94 '; $('q').focus(); }
     }
   }
   async function start() {

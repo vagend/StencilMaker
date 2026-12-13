@@ -1,9 +1,10 @@
 // "My paints": the spray cans you have on hand. Kept in this browser (localStorage), and
 // moved between devices with a link (index.html#paints=...), since the site has no server.
-// Entry: { b: 'montana' | 'rustoleum' | 'own', code, name, hex, finish, barcode, n (cans) }
+// Entry: { b: 'montana' | 'rustoleum' | 'mtn94' | 'own', code, name, hex, finish, barcode, n (cans) }
 'use strict';
 const MyPaints = (() => {
   const KEY = 'stencilmaker.mypaints';
+  const BRANDS = ['montana', 'rustoleum', 'mtn94'], PFX = { montana: 'm', rustoleum: 'r', mtn94: 't' };
   const digits = s => String(s || '').replace(/\D/g, '').replace(/^0+/, '');
 
   function load() {
@@ -17,18 +18,32 @@ const MyPaints = (() => {
   // Every can of both brands, as entries.
   function catalog() {
     const out = [];
-    for (const b of ['montana', 'rustoleum']) {
+    for (const b of BRANDS) {
       for (const e of Paints[b].colors) out.push({ b, code: e[0], name: e[1], hex: e[2], finish: e[3], barcode: e[4] || '' });
     }
     return out;
   }
   // The can with this barcode (UPC-A and EAN-13 match with or without the leading 0), or null.
+  // Barcodes learned from your scans (brands that don't publish them, like MTN 94), kept even
+  // after the can is used up and removed: { digits: [brand, code] }.
+  const LEARN = 'stencilmaker.barcodes';
+  const learned = () => { try { return JSON.parse(localStorage.getItem(LEARN) || '{}') || {}; } catch (e) { return {}; } };
+  function learn(code, e) {
+    const d = digits(code);
+    if (!d || e.b === 'own') return;
+    const m = learned(); m[d] = [e.b, e.code];
+    try { localStorage.setItem(LEARN, JSON.stringify(m)); } catch (err) {}
+  }
   function byBarcode(code, list = load()) {
     const d = digits(code);
     if (!d) return null;
-    return catalog().find(e => e.barcode && digits(e.barcode) === d)
-      || list.find(e => e.barcode && digits(e.barcode) === d) || null;
+    const cat = catalog(), l = learned()[d];
+    return cat.find(e => e.barcode && digits(e.barcode) === d)
+      || list.find(e => e.barcode && digits(e.barcode) === d)
+      || (l && cat.find(e => e.b === l[0] && e.code === l[1]) && { ...cat.find(e => e.b === l[0] && e.code === l[1]), barcode: code }) || null;
   }
+  // Montana Colors (MTN 94, Hardcore...) barcodes start with 8427744.
+  const looksMTN = code => digits(code).startsWith('8427744');
   // Search both brands by code, SKU or name words.
   function search(q, max = 40) {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -37,6 +52,7 @@ const MyPaints = (() => {
     return catalog().filter(e => words.every(w => label(e).includes(w))).slice(0, max);
   }
   function add(e, n = 1) {
+    if (e.barcode) learn(e.barcode, e);
     const list = load(), have = list.find(x => same(x, e));
     if (have) { have.n = (have.n || 1) + n; if (e.barcode && !have.barcode) have.barcode = e.barcode; }
     else list.push({ b: e.b, code: e.code || '', name: e.name, hex: e.hex, finish: e.finish || '', barcode: e.barcode || '', n });
@@ -52,19 +68,19 @@ const MyPaints = (() => {
   }
   const brandLabel = e => (e.b === 'own' ? 'my own' : Paints[e.b].label);
 
-  // Compact text for the link: m~G1000~2 | r~334072~1 | o~name~#hex~barcode~1
+  // Compact text for the link: m~G1000~2 | r~334072~1 | t~RV-302~1~barcode | o~name~#hex~barcode~1
   function encode(list = load()) {
     const esc = s => String(s).replace(/[~|]/g, ' ');
-    return list.map(e => (e.b === 'own' ? ['o', esc(e.name), e.hex, e.barcode || '', e.n || 1] : [e.b[0], esc(e.code), e.n || 1]).join('~')).join('|');
+    return list.map(e => (e.b === 'own' ? ['o', esc(e.name), e.hex, e.barcode || '', e.n || 1] : [PFX[e.b], esc(e.code), e.n || 1, e.barcode || '']).join('~')).join('|');
   }
   function decode(text) {
     const cat = catalog(), out = [];
     for (const part of String(text).split('|')) {
       const f = part.split('~');
       if (f[0] === 'o' && /^#[0-9a-f]{6}$/i.test(f[2] || '')) out.push({ b: 'own', code: '', name: f[1] || 'My color', hex: f[2].toLowerCase(), finish: '', barcode: f[3] || '', n: +f[4] || 1 });
-      else if (f[0] === 'm' || f[0] === 'r') {
-        const b = f[0] === 'm' ? 'montana' : 'rustoleum', e = cat.find(x => x.b === b && x.code === f[1]);
-        if (e) out.push({ ...e, n: +f[2] || 1 });
+      else {
+        const b = BRANDS.find(k => PFX[k] === f[0]), e = b && cat.find(x => x.b === b && x.code === f[1]);
+        if (e) out.push({ ...e, n: +f[2] || 1, barcode: e.barcode || f[3] || '' });
       }
     }
     return out;
@@ -82,5 +98,5 @@ const MyPaints = (() => {
   }
   const link = (base, list = load()) => `${base}#paints=${encodeURIComponent(encode(list))}`;
 
-  return { load, save, catalog, byBarcode, search, add, setCount, brandLabel, encode, decode, merge, link };
+  return { load, save, catalog, byBarcode, looksMTN, search, add, setCount, brandLabel, encode, decode, merge, link };
 })();
